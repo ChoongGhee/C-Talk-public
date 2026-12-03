@@ -12,6 +12,7 @@ require_root() {
 
 setting() {
     value=$(sed -n "s/^$1=//p" "$config/server.env")
+    value=${value%"$(printf '\r')"}
     case "$value" in
         \"*\") value=${value#\"}; value=${value%\"} ;;
         \'*\') value=${value#\'}; value=${value%\'} ;;
