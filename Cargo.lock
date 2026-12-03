@@ -853,7 +853,7 @@ dependencies = [
 
 [[package]]
 name = "ctalk-client"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ctalk-protocol",
  "fastrand",
@@ -875,7 +875,7 @@ dependencies = [
 
 [[package]]
 name = "ctalk-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ctalk-client",
  "ctalk-protocol",
@@ -896,7 +896,7 @@ dependencies = [
 
 [[package]]
 name = "ctalk-protocol"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "uuid",
@@ -904,7 +904,7 @@ dependencies = [
 
 [[package]]
 name = "ctalk-server"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "argon2",
  "axum",
@@ -935,7 +935,7 @@ dependencies = [
 
 [[package]]
 name = "ctalk-test-server"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "axum-server",
@@ -2641,7 +2641,7 @@ dependencies = [
 
 [[package]]
 name = "messenger-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",

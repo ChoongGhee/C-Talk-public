@@ -13,14 +13,14 @@ flowchart TB
     Native <-->|REST · WebSocket| Server["crates/ctalk-server<br/>인증 · 방 · 메시지 · 검색"]
     Server --> Contract
     Server --> Pg[("PostgreSQL")]
-    Native <-->|로컬 데모| Fixture["crates/ctalk-test-server<br/>합성 계정 · 임시 데이터"]
+    Native <-->|개발 검증| Fixture["crates/ctalk-test-server<br/>합성 계정 · 임시 데이터"]
     Fixture --> Contract
 ```
 
 - **React**는 방을 선택하고 SQLite 조회 결과와 갱신을 표시합니다. 서버 접속과 DB 쓰기는 Rust가 맡습니다.
 - **Tauri**는 IPC와 창·트레이·알림을 연결합니다. 채팅방을 바꾸거나 창을 숨겨도 로그인 세션의 수신 작업은 계속 실행됩니다.
 - **Rust 서버**는 요청자의 세션과 방 멤버십을 검증합니다. PostgreSQL이 메시지와 동기화 이벤트의 원본입니다.
-- **로컬 데모**는 같은 계약을 쓰는 테스트 서버에 두 앱을 연결합니다. 실제 서버의 PostgreSQL 스키마와 인증 코드는 `ctalk-server`에서 확인할 수 있습니다.
+- **개발 검증**에는 같은 계약을 쓰는 테스트 서버를 사용합니다. PostgreSQL 스키마와 인증 코드는 `ctalk-server`에서 확인할 수 있습니다.
 
 ## 메시지 한 건의 흐름
 

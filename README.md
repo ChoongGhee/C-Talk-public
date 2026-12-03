@@ -2,7 +2,7 @@
 
 작은 팀이 Windows에서 사용할 수 있는 메신저를 설계하고 구현한 프로젝트입니다. 서버 연결이 끊겨도 최근 대화를 읽을 수 있고, 창을 닫아 트레이로 내려도 메시지를 받습니다. 다시 연결되면 채팅방별로 놓친 변경을 가져옵니다.
 
-[**Windows 데모 다운로드**](https://github.com/ChoongGhee/C-Talk-public/releases/tag/v0.2.0) · [실행 및 빌드](docs/RUN.md) · [아키텍처](docs/ARCHITECTURE.md) · [설계와 알고리즘](docs/DESIGN.md)
+[**Windows 설치 및 Linux 서버 다운로드**](https://github.com/ChoongGhee/C-Talk-public/releases/latest) · [설치 및 빌드](docs/RUN.md) · [아키텍처](docs/ARCHITECTURE.md) · [설계와 알고리즘](docs/DESIGN.md)
 
 ## 구현한 기능
 
@@ -28,4 +28,4 @@ flowchart LR
 | 연결이 끊겨 ACK를 놓치는 문제 | 명령 ID로 서버 처리 결과를 확인하고, 방별 이벤트 위치로 누락분을 복구 |
 | 느린 클라이언트가 다른 사용자까지 지연시키는 문제 | 연결마다 독립된 송신 큐를 두고, 밀린 연결은 재동기화 |
 
-포트폴리오판은 **로컬 합성 계정으로 바로 체험하는 데모**와 **PostgreSQL을 사용하는 실제 서버 소스**를 제공합니다. 일반 파일 공유는 향후 범위입니다.
+Windows 클라이언트는 HTTPS와 WebSocket을 통해 PostgreSQL 기반 C:Talk 서버에 연결합니다. 일반 파일 공유는 향후 범위입니다.
