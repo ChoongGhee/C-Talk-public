@@ -1,0 +1,47 @@
+.diagnostics {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+  padding: 16px;
+  gap: 10px;
+}
+.diagnostics > header, .diagnostics > footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+.diagnostics h1 { font-size: 18px; font-weight: 650; }
+.diagnostics > header span, .diagnostics > footer { color: var(--muted); font-size: 12px; }
+.diagnostics > footer { flex-wrap: wrap; justify-content: flex-start; gap: 5px 14px; }
+.diagnostic-path { overflow-wrap: anywhere; }
+.diagnostic-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.diagnostic-controls label { display: flex; align-items: center; gap: 5px; font-size: 12px; }
+.diagnostic-controls input:not([type='checkbox']), .diagnostic-controls select, .diagnostic-controls button {
+  border: 1px solid var(--line2);
+  border-radius: 5px;
+  background: var(--surface);
+  min-height: 30px;
+  padding: 3px 8px;
+}
+.diagnostic-controls input:not([type='checkbox']) { width: 115px; }
+.diagnostic-controls button:disabled { opacity: .5; }
+.diagnostic-list { border: 1px solid var(--line); border-radius: 6px; overflow: hidden; position: relative; min-height: 0; }
+.diagnostic-list .empty { position: absolute; padding: 14px; inset: 0 auto auto 0; }
+.diagnostic-row {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 105px 58px 86px minmax(0, 1fr);
+  padding: 6px 8px;
+  gap: 7px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  font: 12px/1.5 'Cascadia Mono', Consolas, 'Malgun Gothic', monospace;
+}
+.diagnostic-row small { display: block; color: var(--muted); overflow-wrap: anywhere; }
+.diagnostic-row[aria-pressed='true'], .diagnostic-row:hover { background: var(--tint); }
+.diagnostic-row [data-level='TRACE'], .diagnostic-row [data-level='DEBUG'] { color: var(--muted); }
+.diagnostic-row [data-level='INFO'] { color: var(--accent); }
+.diagnostic-row [data-level='WARN'] { color: #9c6200; }
+.diagnostic-row [data-level='ERROR'] { color: #c12b3a; }
+.diagnostics[data-theme='dark'] [data-level='WARN'] { color: #ffd087; }
+.diagnostics[data-theme='dark'] [data-level='ERROR'] { color: #ff9daa; }

@@ -1,0 +1,185 @@
+import { memo, useMemo, useState, type Ref } from 'react'
+import { ChevronDown, ChevronRight, Info, Search, X } from 'lucide-react'
+import { Modal } from '../ui'
+import { Avatar } from './Avatar'
+import { useChat } from './store'
+import './MemberDirectory.css'
+
+export type DirectoryMember = {
+  userId: string
+  displayName: string
+  role: 'USER' | 'ADMIN'
+  profile: {
+    organizationId: string | null
+    email: string | null
+    jobGrade: string | null
+    position: string | null
+    bio: string | null
+  }
+}
+
+export type Organization = {
+  organizationId: string
+  parentId: string | null
+  name: string
+  sortOrder: number
+  active: boolean
+}
+
+export type DirectorySnapshot = {
+  organizations: Organization[]
+  members: DirectoryMember[]
+}
+
+type Props = {
+  directory: DirectorySnapshot | null
+  status: 'loading' | 'ready' | 'unavailable'
+  selfId?: string
+  selectedUserId?: string | null
+  onSelect: (member: DirectoryMember) => void
+  searchRef?: Ref<HTMLInputElement>
+}
+
+const nameOrder = new Intl.Collator('ko')
+
+function Presence({ userId, label = false }: { userId: string; label?: boolean }) {
+  const online = useChat((state) => state.onlineUsers.has(userId))
+  const status = online ? '온라인' : '오프라인'
+  return <span className="directory-presence" title={status} role={label ? undefined : 'img'} aria-label={status}>
+    <i className={online ? 'connected' : undefined} aria-hidden="true" />
+    {label && status}
+  </span>
+}
+
+export const MemberDirectory = memo(function MemberDirectory({
+  directory, status, selfId, selectedUserId, onSelect, searchRef,
+}: Props) {
+  const [query, setQuery] = useState('')
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
+  const [profileId, setProfileId] = useState<string | null>(null)
+  const tree = useMemo(() => {
+    const organizations = new Map(directory?.organizations.map((org) => [org.organizationId, org]))
+    const children = new Map<string | null, Organization[]>()
+    const members = new Map<string | null, DirectoryMember[]>()
+    const active = (id: string | null) => {
+      const seen = new Set<string>()
+      for (let current = id; current; ) {
+        const org = organizations.get(current)
+        if (!org?.active || seen.has(current)) return false
+        seen.add(current)
+        current = org.parentId
+      }
+      return true
+    }
+    for (const org of organizations.values()) {
+      if (!active(org.organizationId)) continue
+      const siblings = children.get(org.parentId) ?? []
+      siblings.push(org)
+      children.set(org.parentId, siblings)
+    }
+    for (const siblings of children.values()) {
+      siblings.sort((a, b) => a.sortOrder - b.sortOrder || nameOrder.compare(a.name, b.name))
+    }
+    for (const member of directory?.members ?? []) {
+      const id = active(member.profile.organizationId) ? member.profile.organizationId : null
+      const colleagues = members.get(id) ?? []
+      colleagues.push(member)
+      members.set(id, colleagues)
+    }
+    return { organizations, children, members }
+  }, [directory])
+  const term = query.trim().toLocaleLowerCase('ko')
+  const hits = term ? directory?.members.filter(({ displayName, profile }) =>
+    [displayName, profile.jobGrade, profile.position].some((value) =>
+      value?.toLocaleLowerCase('ko').includes(term))) ?? [] : []
+  const profile = directory?.members.find((member) => member.userId === profileId)
+  const orgName = (member: DirectoryMember) =>
+    tree.organizations.get(member.profile.organizationId ?? '')?.name
+  const memberRow = (member: DirectoryMember, showOrganization = false) => (
+    <li key={member.userId} className={'directory-person' + (selectedUserId === member.userId ? ' current' : '')}>
+      <button
+        type="button"
+        className="directory-person-name"
+        aria-label={member.userId === selfId ? '나와 대화하기' : undefined}
+        title={member.userId === selfId ? '나와 대화하기' : undefined}
+        onClick={() => onSelect(member)}
+      >
+        <Avatar member={{ id: member.userId, name: member.displayName }} />
+        <span className="directory-person-label">
+          <strong>{member.displayName}{member.userId === selfId ? ' (나)' : ''}</strong>
+          <small>{[showOrganization ? orgName(member) : null, member.profile.jobGrade].filter(Boolean).join(' · ')}</small>
+        </span>
+        <Presence userId={member.userId} />
+      </button>
+      <button type="button" className="icon directory-profile" aria-label={member.displayName + ' 프로필'}
+        title="프로필 보기" onClick={() => setProfileId(member.userId)}><Info size={15} /></button>
+    </li>
+  )
+  function renderBranch(org: Organization) {
+    const isOpen = !collapsed.has(org.organizationId)
+    return (
+      <li key={org.organizationId}>
+        <button type="button" className="directory-branch" aria-expanded={isOpen} onClick={() => {
+          setCollapsed((previous) => {
+            const next = new Set(previous)
+            if (next.has(org.organizationId)) next.delete(org.organizationId)
+            else next.add(org.organizationId)
+            return next
+          })
+        }}>
+          {isOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+          <span>{org.name}</span>
+        </button>
+        {isOpen && <ul className="directory-children">
+          {(tree.members.get(org.organizationId) ?? []).map((member) => memberRow(member))}
+          {(tree.children.get(org.organizationId) ?? []).map(renderBranch)}
+        </ul>}
+      </li>
+    )
+  }
+  return (
+    <>
+      <label className="room-search">
+        <Search size={15} />
+        <input ref={searchRef} aria-label="멤버 검색" placeholder="멤버 검색" value={query}
+          onChange={(event) => setQuery(event.target.value)} />
+        {query && <button type="button" className="clear" aria-label="멤버 검색 지우기"
+          onClick={() => setQuery('')}><X size={13} /></button>}
+      </label>
+      <div className="room-groups">
+        {status === 'loading' && <p className="empty" role="status">조직도를 불러오는 중입니다.</p>}
+        {status === 'unavailable' && <p className="empty">조직도 정보를 불러오지 못했습니다.</p>}
+        {directory && (term
+          ? hits.length > 0
+            ? <ul className="directory-tree">{hits.map((member) => memberRow(member, true))}</ul>
+            : <p className="empty">검색 결과가 없습니다.</p>
+          : <ul className="directory-tree">
+            {(tree.children.get(null) ?? []).map(renderBranch)}
+            {tree.members.has(null) && <li>
+              <p className="group-title">소속 미지정</p>
+              <ul>{tree.members.get(null)?.map((member) => memberRow(member))}</ul>
+            </li>}
+            {!tree.children.has(null) && !tree.members.has(null) && <li className="empty">표시할 멤버가 없습니다.</li>}
+          </ul>
+        )}
+      </div>
+      {profile && <Modal title={profile.displayName} close={() => setProfileId(null)}>
+        <div className="person"><Avatar member={{ id: profile.userId, name: profile.displayName }} />
+          <b>{profile.displayName}</b>
+          <Presence userId={profile.userId} label />
+        </div>
+        <dl className="directory-profile-details">
+          {(orgName(profile) || profile.profile.jobGrade || profile.profile.position) && <>
+            <dt>소속</dt><dd>{[orgName(profile), profile.profile.jobGrade, profile.profile.position].filter(Boolean).join(' · ')}</dd>
+          </>}
+          {profile.profile.email && <><dt>이메일</dt><dd>{profile.profile.email}</dd></>}
+          {profile.profile.bio && <><dt>소개</dt><dd>{profile.profile.bio}</dd></>}
+        </dl>
+        {profile.userId === selfId && <button type="button" className="primary" onClick={() => {
+          setProfileId(null)
+          onSelect(profile)
+        }}>나와 대화하기</button>}
+      </Modal>}
+    </>
+  )
+})

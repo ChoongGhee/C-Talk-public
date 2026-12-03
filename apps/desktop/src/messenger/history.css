@@ -1,0 +1,41 @@
+.history-form {
+  display: grid;
+  gap: 12px;
+  max-height: 70vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.history-form label,
+.history-summary {
+  display: grid;
+  gap: 5px;
+}
+
+.history-form input,
+.history-form select {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--line2);
+  border-radius: 5px;
+}
+
+.history-form .history-mapping {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  align-items: center;
+  margin: 5px 0;
+}
+
+.history-mapping span {
+  overflow-wrap: anywhere;
+}
+
+.history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}

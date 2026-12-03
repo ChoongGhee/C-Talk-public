@@ -1,0 +1,156 @@
+[
+  {
+    "id": "thumbs_up",
+    "emoji": "👍",
+    "label": "좋아요",
+    "keywords": "like yes thumb",
+    "category": "공감"
+  },
+  {
+    "id": "heart",
+    "emoji": "❤️",
+    "label": "하트",
+    "keywords": "love heart",
+    "category": "공감"
+  },
+  {
+    "id": "eyes",
+    "emoji": "👀",
+    "label": "눈여겨보기",
+    "keywords": "eyes look",
+    "category": "공감"
+  },
+  {
+    "id": "raised_hands",
+    "emoji": "🙌",
+    "label": "만세",
+    "keywords": "hands praise",
+    "category": "공감"
+  },
+  {
+    "id": "clap",
+    "emoji": "👏",
+    "label": "박수",
+    "keywords": "clap congrats",
+    "category": "공감"
+  },
+  {
+    "id": "handshake",
+    "emoji": "🤝",
+    "label": "악수",
+    "keywords": "handshake deal",
+    "category": "공감"
+  },
+  {
+    "id": "pray",
+    "emoji": "🙏",
+    "label": "감사",
+    "keywords": "thanks please",
+    "category": "공감"
+  },
+  {
+    "id": "muscle",
+    "emoji": "💪",
+    "label": "응원",
+    "keywords": "muscle strong",
+    "category": "공감"
+  },
+  {
+    "id": "smile",
+    "emoji": "😊",
+    "label": "미소",
+    "keywords": "smile happy",
+    "category": "표정"
+  },
+  {
+    "id": "laugh",
+    "emoji": "😂",
+    "label": "웃음",
+    "keywords": "laugh funny",
+    "category": "표정"
+  },
+  {
+    "id": "surprised",
+    "emoji": "😮",
+    "label": "놀람",
+    "keywords": "surprise wow",
+    "category": "표정"
+  },
+  {
+    "id": "thinking",
+    "emoji": "🤔",
+    "label": "생각 중",
+    "keywords": "thinking question",
+    "category": "표정"
+  },
+  {
+    "id": "sad",
+    "emoji": "😢",
+    "label": "슬픔",
+    "keywords": "sad cry",
+    "category": "표정"
+  },
+  {
+    "id": "cool",
+    "emoji": "😎",
+    "label": "멋져요",
+    "keywords": "cool sunglasses",
+    "category": "표정"
+  },
+  {
+    "id": "tada",
+    "emoji": "🎉",
+    "label": "축하",
+    "keywords": "party celebrate tada",
+    "category": "기호"
+  },
+  {
+    "id": "sparkles",
+    "emoji": "✨",
+    "label": "반짝임",
+    "keywords": "sparkles shine",
+    "category": "기호"
+  },
+  {
+    "id": "fire",
+    "emoji": "🔥",
+    "label": "열정",
+    "keywords": "fire hot",
+    "category": "기호"
+  },
+  {
+    "id": "rocket",
+    "emoji": "🚀",
+    "label": "로켓",
+    "keywords": "rocket launch",
+    "category": "기호"
+  },
+  {
+    "id": "check",
+    "emoji": "✅",
+    "label": "확인",
+    "keywords": "check done",
+    "category": "기호"
+  },
+  {
+    "id": "idea",
+    "emoji": "💡",
+    "label": "아이디어",
+    "keywords": "idea lightbulb",
+    "category": "기호"
+  },
+  {
+    "id": "hundred",
+    "emoji": "💯",
+    "label": "백점",
+    "keywords": "100 perfect",
+    "category": "기호"
+  },
+  {
+    "id": "star",
+    "emoji": "⭐",
+    "label": "별",
+    "keywords": "star favorite",
+    "category": "기호"
+  }
+]

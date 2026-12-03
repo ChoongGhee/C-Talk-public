@@ -1,0 +1,25 @@
+[Unit]
+Description=C:Talk messaging server
+After=network.target postgresql.service
+
+[Service]
+Type=exec
+User=ctalk
+Group=ctalk
+EnvironmentFile=/etc/ctalk/server.env
+LoadCredential=postgres-pgpass:/etc/ctalk/pgpass
+Environment=PGPASSFILE=/run/credentials/ctalk-server.service/postgres-pgpass
+ExecStart=/usr/local/bin/ctalk-server serve
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=15s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

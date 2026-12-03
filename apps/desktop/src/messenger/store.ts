@@ -1,0 +1,567 @@
+import { create } from 'zustand'
+import {
+  errorMessage,
+  messenger,
+  type Member,
+  type Mention,
+  type Message,
+  type Notice,
+  type NetworkUpdate,
+  type Room,
+  type Update,
+} from './bridge'
+import { nativeChat, trackedCommand, type TrackedCommand } from './nativeChat'
+import type { DirectoryMember } from './MemberDirectory'
+
+const priority = { pending: 0, unknown: 1, failed: 2, sent: 3 }
+function merge(current: Message[], incoming: Message[]) {
+  const rows = new Map(current.map((message) => [message.id, message]))
+  for (const message of incoming) {
+    const old = rows.get(message.id)
+    if (old?.view !== undefined && old.view === message.view && old.text === message.text
+      && old.delivery === message.delivery && old.position === message.position
+      && old.senderName === message.senderName && old.deleted === message.deleted) continue
+    if (!old || priority[old.delivery] <= priority[message.delivery])
+      rows.set(message.id, message)
+  }
+  return Array.from(rows.values()).sort((a, b) => BigInt(a.position) < BigInt(b.position) ? -1 : BigInt(a.position) > BigInt(b.position) ? 1 : 0)
+}
+
+export type PeerSelection = { member: DirectoryMember } & (
+  { phase: 'checking' | 'new' }
+  | { phase: 'syncing'; roomId: string; created: boolean }
+  | { phase: 'room'; created: boolean }
+  | { phase: 'error'; error: string; retryOnConnect?: boolean }
+)
+type DirectDraft = { text: string; attempt?: TrackedCommand; sending?: boolean; error?: string }
+
+type Store = {
+  user: Member | null
+  rooms: Room[]
+  roomId: string
+  unread: Record<string, number>
+  members: Member[]
+  rows: Message[]
+  before: number | string | null
+  after: string | null
+  native: boolean
+  revision: number
+  loading: boolean
+  loadingOlder: boolean
+  generation: number
+  firstIndex: number
+  online: boolean
+  onlineUsers: ReadonlySet<string>
+  peer: PeerSelection | null
+  error: string
+  drafts: Record<string, string>
+  directDrafts: Record<string, DirectDraft>
+  draftMentions: Record<string, Mention[]>
+  notice: Notice | null
+  replies: Record<string, Message | undefined>
+  historical: boolean
+  highlight: { id: string } | null
+  changes: Record<string, number>
+  initialize: () => Promise<void>
+  select: (id: string, peer?: Extract<PeerSelection, { phase: 'room' }> | null, reload?: boolean) => Promise<void>
+  selectPeer: (member: DirectoryMember, cachedRoomId?: string) => Promise<void>
+  draftDirect: (peerId: string, text: string) => void
+  sendDirect: (peerId: string) => Promise<void>
+  loadOlder: () => Promise<void>
+  loadNewer: () => Promise<void>
+  network: (snapshot: NetworkUpdate['snapshot']) => void
+  refresh: () => Promise<void>
+  markRead: (roomId: string, sequence: string) => Promise<boolean>
+  update: (update: Update) => void
+  draft: (roomId: string, text: string, selected?: Mention) => void
+  reply: (roomId: string, target?: Message) => void
+  goToMessage: (roomId: string, id: string, stillActive?: () => boolean) => Promise<boolean>
+  send: (roomId: string, text: string) => Promise<void>
+  createPoll: (
+    roomId: string,
+    title: string,
+    options: string[],
+  ) => Promise<void>
+}
+export const noMentions: Mention[] = []
+
+// Textarea ranges are UTF-16 offsets. Only the send boundary converts them to Unicode scalars.
+export function adjustMentions(previous: string, text: string, ranges: Mention[]) {
+  if (!ranges.length || previous === text) return ranges
+  let start = 0
+  let oldEnd = previous.length
+  let newEnd = text.length
+  while (start < Math.min(oldEnd, newEnd) && previous[start] === text[start])
+    start++
+  while (
+    oldEnd > start &&
+    newEnd > start &&
+    previous[oldEnd - 1] === text[newEnd - 1]
+  ) {
+    oldEnd--
+    newEnd--
+  }
+  const shift = newEnd - oldEnd
+  return ranges.flatMap((mention) =>
+    mention.end <= start
+      ? [mention]
+      : mention.start >= oldEnd
+        ? [
+            {
+              ...mention,
+              start: mention.start + shift,
+              end: mention.end + shift,
+            },
+          ]
+        : [],
+  )
+}
+
+export function wireMentions(text: string, ranges: Mention[]) {
+  return ranges.map((range) => ({
+    ...range,
+    start: Array.from(text.slice(0, range.start)).length,
+    end: Array.from(text.slice(0, range.end)).length,
+  }))
+}
+
+let readThrough: { roomId: string; sequence: bigint } | null = null
+
+function resetTimeline() {
+  return {
+    members: [], rows: [], before: null, after: null, loading: false, loadingOlder: false,
+    error: '', firstIndex: 1000000, historical: false, highlight: null, changes: {},
+  }
+}
+
+function showPeerRoom(member: DirectoryMember, roomId: string, created: boolean) {
+  const state = useChat.getState()
+  if (state.rooms.some((room) => room.id === roomId)) {
+    return state.select(roomId, { member, phase: 'room', created })
+  }
+  useChat.setState({ peer: { member, phase: 'syncing', roomId, created } })
+}
+
+function setDirectDraft(peerId: string, draft: DirectDraft) {
+  useChat.setState((state) => ({ directDrafts: { ...state.directDrafts, [peerId]: draft } }))
+}
+
+export const useChat = create<Store>((set, get) => ({
+  user: null,
+  rooms: [],
+  roomId: '',
+  members: [],
+  unread: {},
+  rows: [],
+  before: null,
+  after: null,
+  native: false,
+  revision: -1,
+  loading: false,
+  loadingOlder: false,
+  generation: 0,
+  firstIndex: 1000000,
+  online: false,
+  onlineUsers: new Set(),
+  peer: null,
+  error: '',
+  drafts: {},
+  directDrafts: {},
+  draftMentions: {},
+  notice: null,
+  replies: {},
+  historical: false,
+  highlight: null,
+  changes: {},
+  async initialize() {
+    if (get().native) return
+    try {
+      const session = await messenger.session()
+      if (!session.user) return
+      const rooms = await messenger.rooms()
+      set({ user: session.user, rooms })
+      const preferred =
+        rooms.find((room) => room.id === get().roomId) ?? rooms[0]
+      if (preferred) await get().select(preferred.id)
+    } catch (error) {
+      set({ error: errorMessage(error) })
+    }
+  },
+  network(snapshot) {
+    const previous = get()
+    const account = snapshot?.user
+    const user = account
+      ? previous.user?.id === account.userId && previous.user.name === account.displayName
+        ? previous.user : { id: account.userId, name: account.displayName }
+      : null
+    const serverRooms = snapshot?.rooms?.rooms ?? []
+    const oldRooms = new Map(previous.rooms.map((room) => [room.id, room]))
+    const nextRooms = serverRooms.map((room): Room => {
+      const old = oldRooms.get(room.roomId)
+      const selfChat = Boolean(room.selfChat)
+      const readers = room.memberReads
+      const sameReads = old?.memberReads === readers || (old?.memberReads?.length === readers?.length
+        && readers?.every((reader, index) => {
+          const previous = old?.memberReads?.[index]
+          return previous?.membershipId === reader.membershipId
+            && previous.lastReadMessageSeq === reader.lastReadMessageSeq
+        }))
+      if (old?.name === room.name && old.kind === room.kind && old.archived === room.archived
+        && old.selfChat === selfChat && sameReads
+        && old.headMessageSeq === room.headMessageSeq && old.lastReadMessageSeq === room.readState.lastReadMessageSeq) return old
+      return {
+        id: room.roomId, name: room.name, description: selfChat ? '개인 메모' : room.kind === 'direct' ? '개인 대화' : '그룹 대화',
+        memberCount: 0, kind: room.kind, selfChat, archived: room.archived,
+        headMessageSeq: room.headMessageSeq, lastReadMessageSeq: room.readState.lastReadMessageSeq, memberReads: readers,
+      }
+    })
+    const rooms = nextRooms.length === previous.rooms.length && nextRooms.every((room, index) => room === previous.rooms[index])
+      ? previous.rooms : nextRooms
+    const online = snapshot?.phase === 'ready'
+    const onlineIds = snapshot?.onlineUserIds ?? []
+    const onlineUsers = onlineIds.length === previous.onlineUsers.size && onlineIds.every((id) => previous.onlineUsers.has(id))
+      ? previous.onlineUsers : new Set(onlineIds)
+    const unread = serverRooms.length === Object.keys(previous.unread).length
+      && serverRooms.every((room) => previous.unread[room.roomId] === room.unreadCount)
+      ? previous.unread : Object.fromEntries(serverRooms.map((room) => [room.roomId, room.unreadCount]))
+    const revision = snapshot?.cacheRevision ?? -1
+    const accountChanged = user?.id !== previous.user?.id
+    const reset = accountChanged || Boolean(previous.roomId && !rooms.some((room) => room.id === previous.roomId))
+    const settings = { native: true, user, rooms, unread, online, onlineUsers, revision }
+    if (!accountChanged && previous.roomId && !snapshot?.rooms) {
+      // Native invalidates the room list until the new membership version is verified.
+      set(previous.rooms.length ? { ...settings, ...resetTimeline(), generation: previous.generation + 1 } : settings)
+      return
+    }
+    if (reset) {
+      readThrough = null
+      set({ ...settings, ...resetTimeline(), roomId: '', peer: null, generation: previous.generation + 1,
+        ...(accountChanged ? { drafts: {}, directDrafts: {}, draftMentions: {}, replies: {} } : {}) })
+    } else {
+      set(settings)
+      if (previous.roomId && !previous.rooms.length) {
+        const peer = previous.peer?.phase === 'room' ? previous.peer : null
+        void get().select(previous.roomId, peer, true)
+        return
+      }
+      if (revision !== previous.revision) void get().refresh()
+    }
+    const { peer, roomId } = get()
+    if (peer?.phase === 'syncing' && rooms.some((room) => room.id === peer.roomId))
+      void showPeerRoom(peer.member, peer.roomId, peer.created)
+    else if (online && !previous.online && peer?.phase === 'error' && peer.retryOnConnect)
+      void get().selectPeer(peer.member)
+    else if (!roomId && !peer && rooms[0]) void get().select(rooms[0].id)
+  },
+  async refresh() {
+    const {generation, roomId, revision, native, historical, loading} = get()
+    if (!native || !roomId || loading) return
+    try {
+      const members = await messenger.members(roomId)
+      const page = await messenger.messages(roomId)
+      if (get().generation !== generation || get().revision !== revision) return
+      const previous = get()
+      const incoming = historical ? page.items.filter((message) => previous.rows.some((row) => row.id === message.id)) : page.items
+      const changes = { ...previous.changes }
+      for (const row of incoming) {
+        const old = previous.rows.find((message) => message.id === row.id)
+        if (old?.view !== row.view || old?.text !== row.text || old?.delivery !== row.delivery) {
+          for (const kind of ['message','reaction','poll'])
+            changes[kind + ':' + row.id] = (changes[kind + ':' + row.id] ?? 0) + 1
+        }
+      }
+      const failed = nativeChat.failures(roomId).at(-1)
+      set({ members, rows: merge(previous.rows, incoming), changes,
+        ...(failed ? { error: '서버에서 요청을 거부했습니다. ' + (failed.receipt?.error?.code ?? '') } : {}) })
+    } catch (error) {
+      if (get().generation === generation && get().revision === revision)
+        set({ error: errorMessage(error) })
+    }
+  },
+  async markRead(roomId, position) {
+    const {native,online,historical,roomId: activeRoom,rooms} = get()
+    if (!native || !online || historical || roomId !== activeRoom
+      || document.hidden || !document.hasFocus()) return true
+    const room = rooms.find((item) => item.id === roomId)
+    const sequence = BigInt(position)
+    if (!room || room.selfChat || sequence <= BigInt(room.lastReadMessageSeq ?? '0')
+      || sequence > BigInt(room.headMessageSeq ?? '0')) return true
+    if (readThrough?.roomId === roomId && readThrough.sequence >= sequence) return true
+    const attempt = { roomId, sequence }
+    readThrough = attempt
+    try {
+      const receipt = await nativeChat.track(trackedCommand(roomId, 'read.advance', { lastReadMessageSeq: position }), false)
+      if (receipt?.outcome === 'committed') return true
+    } catch {
+      // Recheck the currently visible position before retrying a transient failure.
+    }
+    if (readThrough !== attempt) return true
+    readThrough = null
+    return false
+  },
+  async select(roomId, peer = null, reload = false) {
+    const { generation, unread, revision, directDrafts, drafts } = get()
+    const peerId = peer?.member.userId
+    const directDraft = peerId ? directDrafts[peerId] : undefined
+    const draftPatch = peerId && directDraft?.text && !directDraft.attempt ? {
+      drafts: { ...drafts, [roomId]: [drafts[roomId], directDraft.text].filter(Boolean).join('\n') },
+      directDrafts: { ...directDrafts, [peerId]: { text: '' } },
+    } : {}
+    if (!reload && get().roomId === roomId && !get().historical && !get().error) {
+      set({ peer, ...draftPatch })
+      return
+    }
+    const request = generation + 1
+    set({
+      ...resetTimeline(),
+      ...draftPatch,
+      roomId,
+      peer,
+      generation: request,
+      loading: true,
+      unread: get().native ? unread : { ...unread, [roomId]: 0 },
+    })
+    // Native messages and members are independent local reads.
+    void messenger.members(roomId).then((members) => {
+      if (get().generation !== request) return
+      set((state) => ({
+        members,
+        rows: state.native ? state.rows.map((row) => {
+          const name = members.find((member) => member.id === row.senderId)?.name
+          return !row.imported && name && name !== row.senderName ? { ...row, senderName: name } : row
+        }) : state.rows,
+      }))
+    }).catch((error) => {
+      if (get().generation === request) set({ error: errorMessage(error) })
+    })
+    try {
+      const page = await messenger.messages(roomId)
+      if (get().generation !== request) return
+      set((state) => ({
+        rows: merge(state.rows, page.items),
+        before: page.before,
+        loading: false,
+      }))
+    } catch (error) {
+      if (get().generation === request)
+        set({ loading: false, error: errorMessage(error) })
+    } finally {
+      if (get().generation === request && get().revision !== revision) void get().refresh()
+    }
+  },
+  async selectPeer(member, cachedRoomId) {
+    const self = member.userId === get().user?.id
+    const knownRoomId = self ? get().rooms.find((room) => room.selfChat)?.id : cachedRoomId
+    if (knownRoomId && get().rooms.some((room) => room.id === knownRoomId)) {
+      await showPeerRoom(member, knownRoomId, false)
+      return
+    }
+    const generation = get().generation + 1
+    set({ ...resetTimeline(), generation, roomId: '', peer: { member, phase: 'checking' } })
+    const current = () => get().generation === generation && get().peer?.phase === 'checking'
+    try {
+      const previews = !self && get().rooms.length ? await nativeChat.roomPreviews().catch(() => []) : []
+      if (!current()) return
+      const cached = previews.find((entry) => entry.peerUserId === member.userId
+        && get().rooms.some((room) => room.id === entry.roomId))
+      if (cached) {
+        await showPeerRoom(member, cached.roomId, false)
+        return
+      }
+      if (!get().online) {
+        set({ peer: { member, phase: 'error', retryOnConnect: true, error: '서버에 연결되면 대화방을 다시 확인합니다.' } })
+        return
+      }
+      const result = await nativeChat.directRoom(member.userId)
+      if (!current()) return
+      if (result) await showPeerRoom(member, result.roomId, false)
+      else if (!self) set({ peer: { member, phase: 'new' } })
+      else {
+        const receipt = await nativeChat.track(trackedCommand(null, 'room.create', {
+          kind: 'direct', memberIds: [member.userId],
+        }), false)
+        if (!current()) return
+        const roomId = receipt?.outcome === 'committed' ? receipt.roomId : get().rooms.find((room) => room.selfChat)?.id
+        if (roomId) await showPeerRoom(member, roomId, true)
+        else set({ peer: { member, phase: 'error', retryOnConnect: !get().online,
+          error: '나와의 대화방을 확인할 수 없습니다.' } })
+      }
+    } catch (cause) {
+      if (current()) set({ peer: { member, phase: 'error', retryOnConnect: !get().online, error: errorMessage(cause) } })
+    }
+  },
+  draftDirect(peerId, text) {
+    if (!get().directDrafts[peerId]?.attempt) setDirectDraft(peerId, { text })
+  },
+  async sendDirect(peerId) {
+    const { directDrafts, online, peer } = get()
+    const draft = directDrafts[peerId]
+    const text = draft?.text.trim()
+    if (!online || peer?.member.userId !== peerId || peer.phase !== 'new'
+      || !draft || draft.sending || !text || new TextEncoder().encode(text).length > 4096) return
+    const command = draft.attempt ?? trackedCommand(null, 'message.direct.create', {
+      peerUserId: peerId, messageId: crypto.randomUUID(), text,
+    })
+    setDirectDraft(peerId, { text: draft.text, attempt: command, sending: true })
+    const current = () => get().directDrafts[peerId]?.attempt === command
+    try {
+      const receipt = await nativeChat.track(command, Boolean(draft.attempt))
+      if (!current()) return
+      if (receipt?.outcome === 'rejected') {
+        setDirectDraft(peerId, { text: draft.text, error: '메시지 전송이 거부되었습니다. ' + (receipt.error?.code ?? '') })
+      } else if (receipt?.roomId) {
+        setDirectDraft(peerId, { text: '' })
+        const selected = get().peer
+        if (selected?.member.userId === peerId && selected.phase !== 'room')
+          void showPeerRoom(selected.member, receipt.roomId, true)
+      } else setDirectDraft(peerId, { text: draft.text, attempt: command })
+    } catch (cause) {
+      if (current()) setDirectDraft(peerId, { text: draft.text, attempt: command, error: errorMessage(cause) })
+    }
+  },
+  async loadOlder() {
+    const { roomId, generation, before, loadingOlder } = get()
+    if (before === null || loadingOlder) return
+    set({ loadingOlder: true, error: '' })
+    try {
+      const page = await messenger.messages(roomId, before)
+      if (get().generation !== generation) return
+      set((state) => ({
+        rows: merge(state.rows, page.items),
+        before: page.before,
+        loadingOlder: false,
+        firstIndex: state.firstIndex - page.items.length,
+      }))
+    } catch (error) {
+      if (get().generation === generation)
+        set({ loadingOlder: false, error: errorMessage(error) })
+    }
+  },
+  async loadNewer() {
+    const {after,roomId,generation,loadingOlder} = get()
+    if (!after || loadingOlder) return
+    set({ loadingOlder: true, error: '' })
+    try {
+      const page = await nativeChat.newer(roomId, after)
+      if (get().generation !== generation) return
+      set((state) => ({ rows: merge(state.rows,page.items), after: page.after, loadingOlder: false }))
+    } catch (error) {
+      if (get().generation === generation) set({ loadingOlder: false, error: errorMessage(error) })
+    }
+  },
+  update(update) {
+    if (update.kind === 'connection') {
+      if (!get().native) set({ online: update.online })
+    } else if (update.kind === 'resumed') {
+      if (get().native) void get().refresh()
+      else void get().initialize()
+    } else if (update.kind === 'notice') {
+      set({ notice: update.notice })
+    } else if (update.kind === 'reaction' || update.kind === 'poll') {
+      if (update.roomId !== get().roomId) return
+      const key = update.kind + ':' + update.targetMessageId
+      set(({ changes }) => ({
+        changes: { ...changes, [key]: (changes[key] ?? 0) + 1 },
+      }))
+    } else {
+      const { roomId, user, before, rows, unread, historical, changes } = get()
+      const message = update.message
+      if (message.roomId === roomId) {
+        const key = 'message:' + message.id
+        const visible = historical
+          ? rows.some((row) => row.id === message.id)
+          : before === null || BigInt(message.position) >= BigInt(before)
+        set({
+          changes: { ...changes, [key]: (changes[key] ?? 0) + 1 },
+          rows: visible ? merge(rows, [message]) : rows,
+        })
+      } else if (user && message.senderId !== user.id) {
+        set({
+          unread: {
+            ...unread,
+            [message.roomId]: (unread[message.roomId] ?? 0) + 1,
+          },
+        })
+      }
+    }
+  },
+  draft(roomId, text, selected) {
+    set((state) => {
+      let ranges = adjustMentions(
+        state.drafts[roomId] ?? '',
+        text,
+        state.draftMentions[roomId] ?? noMentions,
+      )
+      if (selected) {
+        ranges = ranges
+          .filter(
+            (range) =>
+              range.end <= selected.start || range.start >= selected.end,
+          )
+          .concat(selected)
+          .sort((a, b) => a.start - b.start)
+      }
+      return {
+        drafts: { ...state.drafts, [roomId]: text },
+        draftMentions: { ...state.draftMentions, [roomId]: ranges },
+      }
+    })
+  },
+  reply(roomId, target) {
+    set((state) => ({ replies: { ...state.replies, [roomId]: target } }))
+  },
+  async goToMessage(roomId, id, stillActive = () => true) {
+    if (get().roomId !== roomId || !stillActive()) return false
+    const { generation, rows } = get()
+    if (rows.some((row) => row.id === id)) {
+      set({ highlight: { id } })
+      return true
+    }
+    const target = get().native ? null : await messenger.message(roomId, id)
+    if ((!get().native && !target) || get().generation !== generation) return false
+    const page = get().native ? await nativeChat.context(roomId,id) : await messenger.messages(roomId, Number(target!.position) + 1)
+    if (
+      get().generation !== generation ||
+      !stillActive() ||
+      !page.items.some((row) => row.id === id)
+    )
+      return false
+    set({
+      generation: generation + 1,
+      rows: page.items,
+      before: page.before,
+      after: page.after ?? null,
+      firstIndex: 1000000,
+      loadingOlder: false,
+      loading: false,
+      historical: true,
+      highlight: { id },
+    })
+    return true
+  },
+  async send(roomId, text) {
+    const stateBeforeSend = get()
+    const target = stateBeforeSend.replies[roomId]
+    const ranges = stateBeforeSend.draftMentions[roomId] ?? noMentions
+    const pending = await messenger.send(
+      roomId,
+      text,
+      target?.id ?? null,
+      wireMentions(text, ranges),
+    )
+    const state = get()
+    if (state.roomId === roomId) {
+      if (state.historical) void state.select(roomId, state.peer?.phase === 'room' ? state.peer : null)
+      else set({ rows: merge(state.rows, [pending]) })
+    }
+    if (state.drafts[roomId] === text) state.draft(roomId, '')
+    if (state.replies[roomId] === target) state.reply(roomId)
+  },
+  async createPoll(roomId, title, options) {
+    const pending = await messenger.createPoll(roomId, title, options)
+    const state = get()
+    if (state.roomId !== roomId) return
+    if (state.historical) void state.select(roomId, state.peer?.phase === 'room' ? state.peer : null)
+    else set({ rows: merge(state.rows, [pending]) })
+  },
+}))

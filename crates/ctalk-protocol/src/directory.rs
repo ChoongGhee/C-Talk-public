@@ -1,0 +1,52 @@
+use crate::UserView;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub const DIRECTORY_PATH: &str = "/api/v1/directory";
+pub const DIRECT_ROOM_PATH: &str = "/api/v1/rooms/direct";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserProfile {
+    pub organization_id: Option<Uuid>,
+    pub email: Option<String>,
+    pub job_grade: Option<String>,
+    pub position: Option<String>,
+    pub bio: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct DirectoryMember {
+    #[serde(flatten)]
+    pub user: UserView,
+    pub profile: UserProfile,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Organization {
+    pub organization_id: Uuid,
+    #[serde(flatten)]
+    pub details: OrganizationDetails,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrganizationDetails {
+    pub parent_id: Option<Uuid>,
+    pub name: String,
+    pub sort_order: i32,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct DirectorySnapshot {
+    pub organizations: Vec<Organization>,
+    pub members: Vec<DirectoryMember>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectRoomQuery {
+    pub peer_user_id: Uuid,
+}

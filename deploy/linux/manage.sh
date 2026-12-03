@@ -1,0 +1,84 @@
+#!/bin/sh
+set -eu
+
+deploy_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+. "$deploy_dir/setup.sh"
+require_root
+
+backup() {
+    umask 077
+    install -d -m 0700 /var/backups/ctalk || return 1
+    dir=$(mktemp -d /var/backups/ctalk/backup.XXXXXXXX) || return 1
+    db=$(database_url) || return 1
+    PGPASSFILE=$passfile pg_dump --no-password --format=custom --file="$dir/ctalk.dump" "$db" || return 1
+    pg_restore --list "$dir/ctalk.dump" >/dev/null || return 1
+    tar -C / -czf "$dir/config.tar.gz" etc/ctalk || return 1
+    if [ -x "$server" ]; then cp -- "$server" "$dir/ctalk-server" || return 1; fi
+    (cd "$dir" && sha256sum ./* > SHA256SUMS.txt) || return 1
+    printf 'Backup: %s\n' "$dir"
+}
+
+case "${1:-}" in
+    status|start|stop|restart) systemctl "$1" "$service" ;;
+    logs) journalctl -u "$service" -n 100 --no-pager ;;
+    backup) backup ;;
+    update)
+        [ "$#" -ge 2 ] && [ -f "$2" ] && [ -x "$2" ] ||
+            fail 'Usage: sudo sh deploy/linux/manage.sh update /path/to/ctalk-server [--repair-private-ca <existing IPv4>]'
+        binary=$2
+        repair=no
+        if [ "$#" -eq 4 ] && [ "$3" = --repair-private-ca ]; then
+            name=$4
+            validate_host "$name"
+            [ "$san" = IP ] || fail 'Use the existing IPv4 address from the server certificate.'
+            if [ -s "$config/server-host" ] && [ "$(cat "$config/server-host")" != "$name" ]; then
+                fail 'Use the server identity recorded in /etc/ctalk/server-host.'
+            fi
+            leaf=$(setting CTALK_TLS_CERT)
+            key=$(setting CTALK_TLS_KEY)
+            [ "$leaf" = "$tls/server-cert.pem" ] && [ "$key" = "$tls/server-key.pem" ] ||
+                fail 'Private CA repair requires the standard C:Talk TLS paths.'
+            [ -f "$leaf" ] && [ -f "$key" ] && [ -s "$passfile" ] ||
+                fail 'Private CA repair requires an existing C:Talk certificate pair and DB configuration.'
+            openssl x509 -in "$leaf" -noout -ext subjectAltName |
+                tr ',' '\n' | sed 's/^[[:space:]]*//' | grep -Fxq "IP Address:$name" ||
+                fail 'Choose the IP address already present in the server certificate SAN.'
+            if ! verify_certificate "$leaf" "$key" "$tls/server-ca.pem" "$name"; then
+                repair=yes
+            fi
+        elif [ "$#" -eq 2 ]; then
+            [ -s "$config/server-host" ] || fail 'Run install.sh with --host once to record the current server identity.'
+            name=$(cat "$config/server-host")
+        else
+            fail 'Usage: sudo sh deploy/linux/manage.sh update /path/to/ctalk-server [--repair-private-ca <existing IPv4>]'
+        fi
+        was_active=no
+        if systemctl is-active --quiet "$service"; then
+            was_active=yes
+            systemctl stop "$service"
+        fi
+        if ! backup; then
+            [ "$was_active" = no ] || systemctl start "$service"
+            fail 'Update cancelled because the backup failed.'
+        fi
+        if [ "$repair" = yes ]; then
+            prepare_tls "$name" replace
+            printf 'Private CA replaced. Redistribute the public CA to clients: %s\n' "$tls/server-ca.pem"
+        fi
+        if ! sh "$deploy_dir/install.sh" "$binary" --host "$name"; then
+            systemctl stop "$service"
+            fail 'Update failed. Restore the matching database snapshot and binary before restarting.'
+        fi
+        ;;
+    renew-cert)
+        [ -s "$config/server-host" ] || fail 'Run install.sh with --host once to record the current server identity.'
+        name=$(cat "$config/server-host")
+        [ -f "$tls/private/ca-key.pem" ] ||
+            fail 'Ask the existing CA to issue a new certificate and install the approved leaf and key.'
+        backup
+        prepare_tls "$name" renew
+        systemctl restart "$service"
+        readiness || fail 'Renewal readiness failed. Restore the TLS pair from the backup before restarting.'
+        ;;
+    *) fail 'Usage: sudo sh deploy/linux/manage.sh {status|start|stop|restart|logs|backup|update|renew-cert}' ;;
+esac

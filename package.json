@@ -1,0 +1,14 @@
+{
+  "name": "ctalk-workspace",
+  "private": true,
+  "version": "0.2.0",
+  "scripts": {
+    "dev": "pnpm --filter @ctalk/desktop dev",
+    "dev:desktop": "pnpm --filter @ctalk/desktop tauri dev",
+    "build": "pnpm --filter @ctalk/desktop build",
+    "release": "pnpm --filter @ctalk/desktop tauri build"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.56.1"
+  }
+}

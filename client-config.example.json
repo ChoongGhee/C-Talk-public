@@ -1,0 +1,4 @@
+{
+  "serverUrl": "https://chat.example.invalid:18443",
+  "caCertificate": "server-ca.pem"
+}

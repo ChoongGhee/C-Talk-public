@@ -1,0 +1,105 @@
+.directory-tree,
+.directory-tree ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.directory-tree .directory-children {
+  margin-inline-start: 10px;
+  padding-inline-start: 4px;
+  border-inline-start: 1px solid var(--line);
+}
+.directory-branch,
+.directory-person,
+.directory-person-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  text-align: left;
+}
+.directory-branch,
+.directory-person {
+  border-radius: 7px;
+}
+.directory-branch {
+  width: 100%;
+  min-height: 30px;
+  padding: 3px 5px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+.directory-branch svg,
+.directory-person .avatar,
+.directory-profile.icon {
+  flex: none;
+}
+.directory-branch:hover,
+.directory-person:hover {
+  background: var(--surface);
+}
+.directory-person.current {
+  color: var(--accent);
+  background: var(--tint);
+}
+.directory-person-name {
+  flex: 1;
+  gap: 8px;
+  min-height: 36px;
+  padding: 3px 6px;
+  font-size: 12px;
+}
+.directory-person .avatar {
+  width: 24px;
+  height: 24px;
+}
+.directory-person-label {
+  min-width: 0;
+}
+.directory-branch span,
+.directory-person-label strong,
+.directory-person-label small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.directory-person-label small,
+.directory-profile-details dt {
+  color: var(--muted);
+  font-size: 11px;
+}
+.directory-profile.icon {
+  width: 26px;
+  height: 28px;
+}
+.directory-profile-details {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 14px;
+  margin: 6px 0;
+}
+.directory-profile-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.directory-presence {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-inline-start: auto;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.directory-presence i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+.directory-presence i.connected {
+  background: #2b9b69;
+}

@@ -1,0 +1,32 @@
+[package]
+name = "ctalk-desktop"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "CTalk"
+path = "src/main.rs"
+
+[features]
+multi-client-test = []
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+messenger-core.workspace = true
+ctalk-client.workspace = true
+ctalk-protocol.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+serde.workspace = true
+uuid.workspace = true
+tauri-plugin-notification = "2"
+
+[target.'cfg(windows)'.dependencies]
+tauri-plugin-single-instance = "2.5.5"
+tauri-winrt-notification = "0.8"
+tokio = { version = "1", features = ["sync"] }
+winreg = "0.56"
+windows-sys = { version = "0.61", features = ["Win32_System_Power", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
