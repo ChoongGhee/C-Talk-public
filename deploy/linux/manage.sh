@@ -6,6 +6,12 @@ deploy_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 require_root
 
 backup() {
+    for tool in pg_dump pg_restore; do
+        if ! command -v "$tool" >/dev/null; then
+            printf '%s\n' 'Install PostgreSQL backup tools matching the DB server major version, or back up on the DB host.' >&2
+            return 1
+        fi
+    done
     umask 077
     install -d -m 0700 /var/backups/ctalk || return 1
     dir=$(mktemp -d /var/backups/ctalk/backup.XXXXXXXX) || return 1
@@ -44,13 +50,13 @@ export_logs() {
         fi
         if leaf=$(setting CTALK_TLS_CERT) && [ -r "$leaf" ]; then
             if [ -z "$shared" ]; then
-                openssl x509 -in "$leaf" -noout -dates -sha256 -fingerprint -ext subjectAltName || :
+                openssl x509 -in "$leaf" -noout -dates -sha256 -fingerprint || :
+                certificate_san "$leaf" || :
             else
                 openssl x509 -in "$leaf" -noout -dates -sha256 -fingerprint || :
             fi
         fi
-        if db=$(database_url) && PGCONNECT_TIMEOUT=3 PGPASSFILE=$passfile \
-            psql -X -w "$db" -Atqc 'SELECT 1' >/dev/null 2>&1; then
+        if db=$(database_url) && check_database "$server" "$db" >/dev/null 2>&1; then
             printf 'PostgreSQL: reachable\n'
         else
             printf 'PostgreSQL: unavailable\n'
@@ -83,7 +89,7 @@ case "${1:-}" in
                 fail 'Private CA repair requires the standard C:Talk TLS paths.'
             [ -f "$leaf" ] && [ -f "$key" ] && [ -s "$passfile" ] ||
                 fail 'Private CA repair requires an existing C:Talk certificate pair and DB configuration.'
-            openssl x509 -in "$leaf" -noout -ext subjectAltName |
+            certificate_san "$leaf" |
                 tr ',' '\n' | sed 's/^[[:space:]]*//' | grep -Fxq "IP Address:$name" ||
                 fail 'Choose the IP address already present in the server certificate SAN.'
             if ! verify_certificate "$leaf" "$key" "$tls/server-ca.pem" "$name"; then
@@ -95,6 +101,7 @@ case "${1:-}" in
         else
             fail 'Usage: sudo sh deploy/linux/manage.sh update /path/to/ctalk-server [--repair-private-ca <existing IPv4>]'
         fi
+        sh "$deploy_dir/install.sh" "$binary" --check --host "$name"
         was_active=no
         if systemctl is-active --quiet "$service"; then
             was_active=yes

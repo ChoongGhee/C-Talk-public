@@ -1,12 +1,25 @@
 # Linux 서버 배포
 
-Windows 클라이언트는 승인된 내부망의 서버 주소와 서비스 포트로 HTTPS와 WSS에 연결한다. PostgreSQL은 서버의 루프백에서만 수신한다. 설치가 끝난 서버는 GitHub나 인터넷에 연결하지 않아도 동작한다.
+Windows 클라이언트는 승인된 내부망의 서버 주소와 서비스 포트로 HTTPS와 WSS에 연결한다. 로컬 PostgreSQL은 루프백에서만 수신한다. 외부 PostgreSQL을 사용하면 C:Talk 서버에서만 DB에 연결할 수 있도록 접근을 제한한다. 설치가 끝난 서버는 GitHub나 인터넷에 연결하지 않아도 동작한다.
+
+| 구성 요소 | v0.2.6 Linux x86_64 지원 범위 |
+| --- | --- |
+| 서버 바이너리 | 정적 MUSL ELF. 시스템 GLIBC 및 OpenSSL 공유 라이브러리에 의존하지 않음 |
+| systemd 229–231 | `Type=simple`, `ProtectSystem=full`, 서비스 계정 전용 pgpass |
+| systemd 232–239 | `Type=simple`, `ProtectSystem=strict`, 서비스 계정 전용 pgpass |
+| systemd 240–246 | `Type=exec`, `ProtectSystem=strict`, 서비스 계정 전용 pgpass |
+| systemd 247 이상 | `Type=exec`, `ProtectSystem=strict`, `LoadCredential` |
+| PostgreSQL | 신규 설치는 지원 중인 15 이상. 기존 12–14는 업그레이드 호환을 위해 경고와 함께 허용 |
+| 자동 TLS 설정 | 설치 도구 OpenSSL 1.0.2g 및 curl 7.47 검증. 실행 중 HTTPS/WSS와 설치 중 체인·SAN 검증에는 Rustls 사용 |
+
+Ubuntu 16.04의 기본 PostgreSQL 9.5 패키지는 사용하지 않는다. 지원 중인 DB를 같은 호스트에 준비할 수 없으면 아래의 외부 DB 연결 절차를 사용한다. [PostgreSQL 버전 지원 정책](https://www.postgresql.org/support/versioning/)
 
 ## 새 서버 자동 설치
 
 배포 패키지를 푼 디렉터리에서 실행한다. `192.0.2.10`을 Windows 클라이언트가 접속할 실제 서버 IPv4로 바꾼다.
 
 ```sh
+sudo sh deploy/linux/install.sh ./ctalk-server --check --host 192.0.2.10
 sudo sh deploy/linux/install.sh ./ctalk-server --host 192.0.2.10
 sudo sh deploy/linux/create-user.sh initial-admin 'C:Talk 관리자' ADMIN
 sudo sh deploy/linux/manage.sh status
@@ -14,11 +27,11 @@ sudo sh deploy/linux/manage.sh status
 
 신규 자동 설치는 HTTPS 443 포트를 사용한다. 충돌 시 `--host 192.0.2.10 --port 18443`처럼 지정한다. DNS 이름과 실제 bind IPv4를 함께 지정하면 새 인증서 SAN에 두 값을 넣는다. 신규 DNS 설치에서 bind IPv4를 생략하면 루프백을 사용한다.
 
-자동 설치는 PostgreSQL 접속, TLS, systemd 서비스와 HTTPS 준비 상태를 확인한다. 서비스가 시작될 때 SQLx가 마이그레이션을 적용한다.
+사전 검사는 OS·아키텍처, GLIBC, systemd, 실행 파일, 필수 도구, 설치 경로, 호스트명, 포트와 DB를 확인한다. `--check`는 서비스·설정·DB를 변경하지 않는다. 설치는 같은 검사를 거친 뒤 TLS와 HTTPS 준비 상태를 확인한다. 서비스가 시작될 때 SQLx가 마이그레이션을 적용한다. `sudo: unable to resolve host`가 표시되면 운영 관리자에게 호스트명과 `/etc/hosts` 값 확인을 요청한다.
 
-사내 CA를 사용하려면 그 CA가 서명한 서버 인증서와 개인키를 먼저 배치한다. 신뢰할 공개 CA는 `/etc/ctalk/tls/server-ca.pem`에 두거나 Linux 시스템 신뢰 체계를 사용한다. 기존 인증서가 없는 새 설치는 Private CA와 지정 주소를 SAN에 넣은 서버 인증서를 생성한다. `server-key.pem`과 `tls/private/ca-key.pem`은 서버에 보관한다.
+사내 CA를 사용하려면 그 CA가 서명한 서버 인증서와 개인키를 먼저 배치한다. 신뢰할 공개 CA는 `/etc/ctalk/tls/server-ca.pem`에 두거나 시스템 신뢰 체계를 사용한다. 기존 인증서가 없는 새 설치는 Private CA와 지정 주소를 SAN에 넣은 서버 인증서를 생성한다. `server-key.pem`과 `tls/private/ca-key.pem`은 서버에 보관한다.
 
-설치와 갱신 완료 시 서버 인증서 지문을 표시한다. Windows 설치에서는 TLS 연결에서 이 인증서를 받아 비교하므로 운영자는 파일 대신 지문을 승인된 별도 채널로 전달한다. 기본 설치 경로의 인증서 지문은 다음과 같이 다시 확인할 수 있다.
+설치와 갱신 완료 시 서버 인증서 지문을 표시한다. Windows 설치에서는 TLS 연결에서 이 인증서를 받아 비교하므로 운영자는 지문을 승인된 별도 채널로 전달한다. 기본 설치 경로의 인증서 지문은 다음과 같이 다시 확인할 수 있다.
 
 ```sh
 sudo openssl x509 -in /etc/ctalk/tls/server-cert.pem -noout -sha256 -fingerprint
@@ -28,18 +41,18 @@ sudo openssl x509 -in /etc/ctalk/tls/server-cert.pem -noout -sha256 -fingerprint
 
 기존 DB, 계정, 서버 설정과 인증서를 재사용한다. IP로 접속 중인 서버는 기존 IP를 `--host`에 지정한다. 서버 인증서의 SAN에 그 IP가 있어야 한다.
 
-v0.1.2의 자동 설치는 `/etc/ctalk/tls/server-ca.pem` 또는 Linux 시스템 신뢰 저장소를 사용해 기존 인증서 체인을 검사한다. 사설 CA를 사용하고 `unable to get local issuer certificate`가 표시되면, 기존 Windows 클라이언트에 배포한 것과 같은 공개 CA를 위 경로에 준비한다. 중간 인증기관이 있다면 서버 인증서 파일에 중간 인증서 체인도 포함한다. [OpenSSL 인증서 검증](https://docs.openssl.org/1.1.1/man1/verify/)
+자동 설치는 `/etc/ctalk/tls/server-ca.pem` 또는 Linux 시스템 CA 번들을 사용해 기존 인증서 체인을 검사한다. 사설 CA가 신뢰되지 않으면 기존 Windows 클라이언트에 배포한 것과 같은 공개 CA를 위 경로에 준비한다. 중간 인증기관이 있다면 서버 인증서 파일에 중간 인증서 체인도 포함한다.
 
 공개 CA 파일이 있어도 검증이 실패하면 발급 CA가 맞는지와 인증서 형식을 확인한다. 기존 CA에 `Basic Constraints` 같은 확장이 중복된 경우에는 정상 발급된 CA 체인을 준비한다. [RFC 5280의 인증서 확장 규칙](https://www.rfc-editor.org/rfc/rfc5280.html#section-4.1.2.9)
 
 아래 예제는 공개 CA가 서버 인증서를 직접 서명한 배포용이다. `192.0.2.10`을 기존 접속 IP로 바꾸고, 인증서 경로가 다르면 `/etc/ctalk/server.env`의 `CTALK_TLS_CERT` 값을 사용한다.
 
 ```sh
-sudo openssl verify -purpose sslserver -verify_ip 192.0.2.10 \
-  -CAfile /etc/ctalk/tls/server-ca.pem /etc/ctalk/tls/server-cert.pem
+sudo ./ctalk-server check-certificate /etc/ctalk/tls/server-cert.pem \
+  /etc/ctalk/tls/server-ca.pem 192.0.2.10
 ```
 
-`OK`가 나오면 백업한 뒤 동일한 IP로 설치한다. 이 과정에서 `server-host`가 기록되며 이후 버전은 `manage.sh update`로 올릴 수 있다.
+명령이 오류 없이 끝나면 백업한 뒤 동일한 IP로 설치한다. 이 과정에서 `server-host`가 기록되며 이후 버전은 `manage.sh update`로 올릴 수 있다. 백업 도구가 없는 Xenial에서는 지원되는 PostgreSQL 호스트에서 DB를 먼저 백업하고 설정 백업을 별도로 보관한다.
 
 ```sh
 sudo sh deploy/linux/manage.sh backup &&
@@ -73,18 +86,19 @@ sudo sh deploy/linux/manage.sh update ./ctalk-server --repair-private-ca 192.0.2
 
 ## 빌드와 오프라인 전달
 
-빌드 호스트에 Rust, C 컴파일러, 링커를 준비한다. 예를 들어 Debian·Ubuntu 계열의 빌드 호스트에서는 `sudo apt-get install build-essential ca-certificates`를 실행한다. 설치 스크립트는 실행 중인 systemd 240 이상에서 동작 방식을 버전에 맞게 선택한다. 배포용 바이너리는 대상과 같은 CPU 아키텍처와 배포판에서 만들고 `file target/release/ctalk-server`와 `ldd target/release/ctalk-server`로 형식과 동적 라이브러리를 확인한다.
+Ubuntu 24.04 x86_64 빌드 호스트 또는 격리된 컨테이너에서 아래 명령을 실행한다. 스크립트는 고정 Rust 도구체인과 `Cargo.lock`으로 빌드하고 ELF에 동적 로더·공유 라이브러리·GLIBC 심볼이 없는지 확인한다. 배포 호스트에는 바이너리와 설치 스크립트만 전달하면 된다.
 
 ```sh
-cargo build --locked --release -p ctalk-server
-sudo sh deploy/linux/install.sh target/release/ctalk-server
+sudo apt-get install build-essential binutils ca-certificates musl-tools
+rustup toolchain install 1.100.1 --profile minimal
+sh scripts/build-linux-release.sh
 ```
 
-빌드 호스트만 인터넷에 접근할 수 있는 경우, 호환되는 Linux 바이너리와 같은 커밋의 소스 패키지를 승인된 매체로 전달한다. `git archive --format=tar.gz -o ctalk-server-source.tar.gz HEAD`로 추적 파일만 보관할 수 있다. 대상 호스트에서 오프라인 빌드하려면 인터넷 사용이 가능한 호스트에서 `cargo vendor --locked vendor`를 실행하고 출력된 Cargo 설정을 `.cargo/config.toml`에 반영한다. 소스와 `vendor/`를 함께 전달한 뒤 Rust·C 빌드 도구가 준비된 대상에서 `cargo build --offline --locked --release -p ctalk-server`를 실행한다. [Cargo vendor](https://doc.rust-lang.org/cargo/commands/cargo-vendor.html)
+생성된 `outputs/linux-release/ctalk-server` 또는 GitHub Release의 Linux 바이너리 패키지를 승인된 매체로 전달한다. 운영 호스트에 Docker나 빌드 도구를 설치할 필요는 없다.
 
 ## PostgreSQL 초기화
 
-배포판 도구로 PostgreSQL을 설치·초기화하고 부팅 시 시작하도록 설정한다. 예를 들어 Debian·Ubuntu에서는 `sudo apt-get install postgresql postgresql-client`와 `sudo systemctl enable --now postgresql`을 사용한다. PostgreSQL 관리자 권한으로 전용 로그인과 소유 DB를 만든다. 비밀번호는 대화형 입력으로 지정한다.
+로컬 DB를 구성할 때는 지원되는 PostgreSQL 패키지가 있는 배포판에서 설치·초기화한 뒤 부팅 시 시작하도록 설정한다. PostgreSQL 관리자 권한으로 전용 로그인과 소유 DB를 만든다. 비밀번호는 대화형 입력으로 지정한다.
 
 ```sh
 sudo -u postgres createuser --login --no-superuser --no-createdb --no-createrole --pwprompt ctalk
@@ -94,11 +108,25 @@ sudo -u postgres psql -d postgres -v ON_ERROR_STOP=1 -c 'REVOKE CONNECT ON DATAB
 
 `SHOW config_file`과 `SHOW hba_file`로 해당 클러스터의 설정을 확인한다. `listen_addresses`는 전용 PoC 인스턴스에서 `localhost`로 유지한다. `pg_hba.conf`에는 `host ctalk ctalk 127.0.0.1/32 scram-sha-256` 규칙을 적용하고 먼저 일치하는 기존 규칙이 없는지 확인한다. Windows 클라이언트에 PostgreSQL 포트를 개방할 필요가 없다. [PostgreSQL 연결 설정](https://www.postgresql.org/docs/17/runtime-config-connection.html) · [접근 규칙](https://www.postgresql.org/docs/17/auth-pg-hba-conf.html)
 
+### Ubuntu 16.04에서 외부 PostgreSQL 연결
+
+1. DB 관리자에게 지원 중인 PostgreSQL 15 이상에 전용 DB, SCRAM 로그인, C:Talk 서버 IP만 허용하는 `hostssl` 규칙을 요청한다. DB 인증서 이름과 공개 CA를 받는다.
+2. 배포 패키지에서 `sudo install -d -m 0750 /etc/ctalk`를 실행한다. 첫 설정은 `sudo install -m 0600 .env.example /etc/ctalk/server.env`로 복사한다. 기존 파일이 있으면 그 파일을 편집한다.
+3. `sudoedit /etc/ctalk/server.env`에서 `CTALK_BIND`와 DB 연결 문자열을 지정한다. 예제의 주소와 DB 이름은 실제 값으로 바꾸고, DB의 공개 CA는 `/etc/ctalk/db-ca.pem`에 저장한다.
+
+```dotenv
+CTALK_BIND=192.0.2.10:443
+DATABASE_URL=postgres://ctalk@db.example.test:5432/ctalk?sslmode=verify-full&sslrootcert=/etc/ctalk/db-ca.pem
+```
+
+4. `sudoedit /etc/ctalk/pgpass`로 `db.example.test:5432:ctalk:ctalk:<DB 비밀번호>` 한 줄을 작성하고 `sudo chmod 600 /etc/ctalk/pgpass`를 실행한다. C:Talk 서비스 계정이 공개 DB CA를 읽을 수 있게 둔다.
+5. 위의 사전 검사와 설치 명령을 실행한다. 연결과 DB 버전은 서버 바이너리가 직접 확인하므로 Xenial PC에 `psql`을 설치할 필요는 없다.
+
 ## 외부 설정 및 TLS
 
 설치 스크립트는 서비스 파일과 전용 Linux 계정을 준비한다. 기존 `/etc/ctalk/server.env`와 `/etc/ctalk/pgpass` 내용은 유지한다. 첫 설치에서는 설정 예제와 빈 비밀번호 파일을 만든다.
 
-- `DATABASE_URL`에는 로컬 PostgreSQL 주소와 전용 역할을 지정한다. 비밀번호는 `host:port:database:user:password` 형식으로 `/etc/ctalk/pgpass`에 입력한다. 비밀번호 파일 권한은 두 방식 모두 `0600`이다. systemd 240~246에서는 `ctalk`가 소유한 파일을 직접 읽는다. systemd 247 이상에서는 `root` 소유의 파일을 systemd가 읽기 전용 자격 증명으로 제공한다. `/etc/ctalk/server.env`는 `root:root`와 `0600`을 유지한다. [PostgreSQL 비밀번호 파일](https://www.postgresql.org/docs/17/libpq-pgpass.html) · [systemd 자격 증명](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#Credentials)
+- `DATABASE_URL`에는 PostgreSQL 주소와 전용 역할을 지정한다. 비밀번호는 `host:port:database:user:password` 형식으로 `/etc/ctalk/pgpass`에 입력한다. 비밀번호 파일 권한은 두 방식 모두 `0600`이다. systemd 229–246에서는 `ctalk`가 소유한 파일을 직접 읽는다. systemd 247 이상에서는 `root` 소유의 파일을 systemd가 읽기 전용 자격 증명으로 제공한다. `/etc/ctalk/server.env`는 `root:root`와 `0600`을 유지한다. [PostgreSQL 비밀번호 파일](https://www.postgresql.org/docs/17/libpq-pgpass.html) · [systemd 자격 증명](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#Credentials)
 - `CTALK_BIND`에는 승인된 서버 인터페이스 IP와 서비스 포트를 지정한다. 예제는 로컬 확인용 루프백 값이다. 승인된 클린룸 PC에서 이 서비스 포트에 접근할 수 있도록 대상 호스트의 방화벽 정책을 적용한다.
 - `CTALK_SESSION_MAX_SECONDS`는 새 로그인 세션의 최대 수명을 초 단위로 정한다. 생략 시 43,200초(12시간)이며 300~604,800초 범위에서 설정할 수 있다. 실행 중인 클라이언트는 5분 갱신 창 안에서 같은 세션을 연장한다. 이미 발급된 세션은 발급 당시의 상한을 따른다.
 - 서버 인증서와 중간 인증서 체인을 `CTALK_TLS_CERT` 위치에, 서버 키를 `CTALK_TLS_KEY` 위치에 둔다. 두 파일을 `root:ctalk`, 권한 `0640`으로 설치한다. 인증서 SAN에는 클라이언트가 접속하는 IP 또는 DNS 이름이 있어야 한다.
@@ -111,7 +139,8 @@ PostgreSQL이 준비되면 초기 관리자를 만든다. CLI와 서버 시작 �
 ```sh
 sudo sh deploy/linux/create-user.sh sample-admin 'Example Administrator' ADMIN
 sudo systemd-analyze verify /etc/systemd/system/ctalk-server.service
-sudo systemctl enable --now ctalk-server
+sudo systemctl enable ctalk-server
+sudo systemctl start ctalk-server
 sudo systemctl status ctalk-server
 sudo journalctl -u ctalk-server -n 100 --no-pager
 ```

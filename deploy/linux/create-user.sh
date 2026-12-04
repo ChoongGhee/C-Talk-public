@@ -7,11 +7,15 @@ if [ "$#" -ne 3 ] || [ "$(id -u)" -ne 0 ]; then
 fi
 
 deploy_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+. "$deploy_dir/setup.sh"
 . "$deploy_dir/systemd.sh"
 detect_systemd
 
-passfile=/etc/ctalk/pgpass
-set -- /usr/local/bin/ctalk-server create-user "$@"
+set -- "$server" create-user "$@"
+if [ "$systemd_major" -lt 240 ]; then
+    db=$(database_url)
+    exec runuser -u ctalk -- env "DATABASE_URL=$db" "PGPASSFILE=$passfile" "$@"
+fi
 if [ "$pgpass_mode" = credential ]; then
     set -- "--property=LoadCredential=postgres-pgpass:$passfile" "$@"
     passfile=/run/credentials/ctalk-bootstrap.service/postgres-pgpass

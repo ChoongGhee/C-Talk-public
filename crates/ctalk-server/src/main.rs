@@ -22,10 +22,42 @@ use axum_server::{
 };
 use ctalk_protocol::Role;
 use sqlx::{postgres::PgPoolOptions, ConnectOptions};
-use std::{env, error::Error, net::SocketAddr, time::Duration};
+use std::{env, error::Error, fs::File, io::BufReader, net::SocketAddr, time::Duration};
+use tokio_rustls::rustls::{
+    client::{danger::ServerCertVerifier, WebPkiServerVerifier},
+    pki_types::{CertificateDer, ServerName, UnixTime},
+    RootCertStore,
+};
 use tracing_subscriber::{filter::filter_fn, prelude::*};
 
 type MainError = Box<dyn Error>;
+
+fn database_options() -> Result<sqlx::postgres::PgConnectOptions, MainError> {
+    Ok(env::var("DATABASE_URL")
+        .map_err(|_| "Set DATABASE_URL for PostgreSQL")?
+        .parse::<sqlx::postgres::PgConnectOptions>()
+        .map_err(|_| "Invalid DATABASE_URL")?
+        .disable_statement_logging())
+}
+
+fn read_certificates(path: &str) -> Result<Vec<CertificateDer<'static>>, MainError> {
+    Ok(rustls_pemfile::certs(&mut BufReader::new(File::open(path)?))
+        .collect::<Result<_, _>>()?)
+}
+
+fn check_certificate(leaf: &str, ca: &str, name: &str, time: UnixTime) -> Result<(), MainError> {
+    let chain = read_certificates(leaf)?;
+    let (leaf, intermediates) = chain.split_first().ok_or("Missing TLS leaf certificate")?;
+    let mut roots = RootCertStore::empty();
+    roots.add_parsable_certificates(read_certificates(ca)?);
+    let verifier = WebPkiServerVerifier::builder_with_provider(
+        roots.into(),
+        tokio_rustls::rustls::crypto::ring::default_provider().into(),
+    )
+    .build()?;
+    verifier.verify_server_cert(leaf, intermediates, &ServerName::try_from(name)?, &[], time)?;
+    Ok(())
+}
 
 enum Action {
     Serve,
@@ -64,6 +96,32 @@ async fn main() -> Result<(), MainError> {
         println!("ctalk-server {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    if let [command, leaf, ca, name, timestamp @ ..] =
+        env::args().skip(1).collect::<Vec<_>>().as_slice()
+    {
+        if command == "check-certificate" {
+            let time = match timestamp {
+                [] => UnixTime::now(),
+                [seconds] => UnixTime::since_unix_epoch(Duration::from_secs(seconds.parse()?)),
+                _ => return Err("Expected at most one verification timestamp".into()),
+            };
+            return check_certificate(leaf, ca, name, time);
+        }
+    }
+    if env::args().skip(1).eq(["check-database"]) {
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect_with(database_options()?)
+            .await
+            .map_err(|_| "PostgreSQL connection failed")?;
+        let version: i32 = sqlx::query_scalar("SELECT current_setting('server_version_num')::integer")
+            .fetch_one(&pool)
+            .await
+            .map_err(|_| "Could not read PostgreSQL version")?;
+        println!("{version}");
+        return Ok(());
+    }
     if env::args().skip(1).eq(["filter-diagnostic-logs"]) {
         return Ok(diagnostics::filter_journal(false)?);
     }
@@ -96,15 +154,10 @@ async fn main() -> Result<(), MainError> {
     let action = action()?;
     tracing::info!(event = "server_starting", run_id = %diagnostics::run_id(), version = env!("CARGO_PKG_VERSION"), "Server starting");
     let db_started = std::time::Instant::now();
-    let options = env::var("DATABASE_URL")
-        .map_err(|_| "Set DATABASE_URL for PostgreSQL")?
-        .parse::<sqlx::postgres::PgConnectOptions>()
-        .map_err(|_| "Invalid DATABASE_URL")?
-        .disable_statement_logging();
     let pool = PgPoolOptions::new()
         .max_connections(10)
         .acquire_timeout(Duration::from_secs(3))
-        .connect_with(options)
+        .connect_with(database_options()?)
         .await
         .map_err(|error| {
             tracing::error!(event = "database_connection_failed", run_id = %diagnostics::run_id(), "PostgreSQL connection failed");

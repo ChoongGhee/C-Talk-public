@@ -11,8 +11,7 @@ require_root() {
 }
 
 setting() {
-    value=$(sed -n "s/^$1=//p" "$config/server.env")
-    value=${value%"$(printf '\r')"}
+    value=$(tr -d '\015' < "${2:-$config/server.env}" | sed -n "s/^$1=//p")
     case "$value" in
         \"*\") value=${value#\"}; value=${value%\"} ;;
         \'*\') value=${value#\'}; value=${value%\'} ;;
@@ -21,7 +20,7 @@ setting() {
 }
 
 database_url() {
-    db=$(setting DATABASE_URL)
+    db=$(setting DATABASE_URL "${1:-$config/server.env}")
     case "$db" in
         postgres://*:*@*|postgresql://*:*@*) fail 'Move the DB password out of DATABASE_URL into pgpass.' ;;
         postgres://?*|postgresql://?*) printf '%s\n' "$db" ;;
@@ -29,19 +28,19 @@ database_url() {
     esac
 }
 
+check_database() (
+    DATABASE_URL="$2" PGPASSFILE="$passfile" timeout 12 "$1" check-database
+)
+
+postgres_candidate() {
+    LC_ALL=C apt-cache policy postgresql |
+        awk '/Candidate:/ && $2 ~ /^[0-9]+([+.-]|$)/ { match($2, /^[0-9]+/); print substr($2, RSTART, RLENGTH); exit }'
+}
+
 ensure_packages() {
-    missing=
-    command -v openssl >/dev/null || missing="$missing openssl"
-    command -v curl >/dev/null || missing="$missing curl"
-    command -v psql >/dev/null || missing="$missing postgresql-client"
-    if ! systemctl cat postgresql.service >/dev/null 2>&1 && [ ! -s "$passfile" ]; then
-        missing="$missing postgresql"
-    fi
-    if [ -n "$missing" ]; then
-        command -v apt-get >/dev/null || fail "Install the required packages:$missing"
-        apt-get update
-        # Package names are selected only from the fixed list above.
-        apt-get install -y $missing
+    if [ ! -s "$passfile" ] && [ -z "$(local_postgres_major)" ]; then
+        command -v apt-get >/dev/null || fail 'Install a supported PostgreSQL instance first.'
+        apt-get install -y --no-upgrade postgresql
     fi
 }
 
@@ -50,36 +49,38 @@ ensure_database() {
     if [ ! -s "$passfile" ]; then
         [ "$db" = 'postgres://ctalk@127.0.0.1:5432/ctalk' ] ||
             fail 'Configure pgpass for the existing DATABASE_URL.'
-        systemctl enable --now postgresql
+        systemctl enable postgresql
+        systemctl start postgresql
         role=$(runuser -u postgres -- psql -X -d postgres -Atqc "SELECT 1 FROM pg_roles WHERE rolname='ctalk'")
         existing=$(runuser -u postgres -- psql -X -d postgres -Atqc "SELECT 1 FROM pg_database WHERE datname='ctalk'")
         [ -z "$role$existing" ] || fail 'The ctalk role or database already exists. Configure its credentials in /etc/ctalk/pgpass.'
         secret=$(openssl rand -hex 32)
-        printf "CREATE ROLE ctalk LOGIN PASSWORD '%s';\n" "$secret" |
+        printf "SET password_encryption = 'scram-sha-256'; CREATE ROLE ctalk LOGIN PASSWORD '%s';\n" "$secret" |
             runuser -u postgres -- psql -X -d postgres -v ON_ERROR_STOP=1 >/dev/null
         printf '127.0.0.1:5432:ctalk:ctalk:%s\n' "$secret" > "$passfile"
         unset secret
     fi
-    if PGPASSFILE=$passfile psql -X -w "$db" -Atqc 'SELECT 1' >/dev/null 2>&1; then
+    if check_database "$1" "$db" >/dev/null 2>&1; then
         return
     fi
     if [ "$db" = 'postgres://ctalk@127.0.0.1:5432/ctalk' ] &&
         systemctl cat postgresql.service >/dev/null 2>&1; then
-        systemctl enable --now postgresql
+        systemctl enable postgresql
+        systemctl start postgresql
         existing=$(runuser -u postgres -- psql -X -d postgres -Atqc "SELECT 1 FROM pg_database WHERE datname='ctalk'")
         if [ -z "$existing" ]; then
             runuser -u postgres -- createdb -O ctalk ctalk
             runuser -u postgres -- psql -X -d postgres -v ON_ERROR_STOP=1 -qc 'REVOKE CONNECT ON DATABASE ctalk FROM PUBLIC;'
         fi
     fi
-    PGPASSFILE=$passfile psql -X -w "$db" -Atqc 'SELECT 1' >/dev/null
+    check_database "$1" "$db" >/dev/null
 }
 
 validate_host() {
     case "$1" in
         ''|.*|*..*|*.|*[!A-Za-z0-9.-]*) fail 'Use a DNS name or IPv4 address.' ;;
-        *[!0-9.]*) check_san=-verify_hostname; san=DNS ;;
-        *) validate_ipv4 "$1"; check_san=-verify_ip; san=IP ;;
+        *[!0-9.]*) san=DNS ;;
+        *) validate_ipv4 "$1"; san=IP ;;
     esac
 }
 
@@ -94,6 +95,11 @@ validate_port() {
     [ "${#1}" -le 5 ] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ] || fail 'Use a port from 1 to 65535.'
 }
 
+certificate_san() {
+    openssl x509 -in "$1" -noout -text |
+        awk '/X509v3 Subject Alternative Name:/ { getline; sub(/^[[:space:]]+/, ""); print }'
+}
+
 verify_certificate() (
     leaf=$1
     key=$2
@@ -105,14 +111,8 @@ verify_certificate() (
     key_pub=$(openssl pkey -in "$key" -pubout) || exit 1
     [ "$cert_pub" = "$key_pub" ] ||
         fail 'The TLS certificate and private key do not match.'
-    if [ -f "$ca" ]; then set -- -CAfile "$ca"; else set --; fi
-    intermediates=$(mktemp) || exit 1
-    trap 'rm -f -- "$intermediates"' 0
-    awk '/^-----BEGIN CERTIFICATE-----/ {cert++} cert > 1 {print}' "$leaf" > "$intermediates" || exit 1
-    if [ -s "$intermediates" ]; then set -- "$@" -untrusted "$intermediates"; fi
-    openssl x509 -in "$leaf" -noout -ext subjectAltName | grep -q 'Subject Alternative Name' ||
-        fail 'The TLS certificate must include a SAN.'
-    openssl verify "$@" -purpose sslserver "$check_san" "$name" "$leaf" >/dev/null || exit 1
+    [ -f "$ca" ] || ca=/etc/ssl/certs/ca-certificates.crt
+    "${binary:-$server}" check-certificate "$leaf" "$ca" "$name" || exit 1
     openssl x509 -in "$leaf" -checkend 2592000 -noout >/dev/null ||
         printf 'The TLS certificate expires in less than 30 days.\n' >&2
 )
@@ -145,7 +145,9 @@ prepare_tls() (
         signing_ca=$ca
         signing_key=$private
         if [ "$mode" = renew ]; then
-            openssl verify -no_check_time -CAfile "$ca" -purpose sslserver "$check_san" "$name" "$leaf" >/dev/null
+            issued=$(openssl x509 -in "$leaf" -noout -startdate)
+            issued_at=$(date -u -d "${issued#notBefore=}" +%s)
+            "${binary:-$server}" check-certificate "$leaf" "$ca" "$name" "$issued_at"
         fi
     else
         cat > "$tmp/ca.cnf" <<'EOF'
@@ -192,7 +194,7 @@ readiness() {
     [ "$address" != 0.0.0.0 ] || address=127.0.0.1
     if [ -f "$tls/server-ca.pem" ]; then set -- --cacert "$tls/server-ca.pem"; else set --; fi
     attempt=0
-    until curl --noproxy '*' -fsS --max-time 3 "$@" --connect-to "$name:$port:$address:$port" \
+    until curl --noproxy '*' -fsS --max-time 3 "$@" --resolve "$name:$port:$address" \
         "https://$name:$port/readyz" >/dev/null 2>&1; do
         attempt=$((attempt + 1))
         [ "$attempt" -lt 20 ] || return 1

@@ -21,7 +21,7 @@ C:Talk은 시작할 때와 실행 중 4시간마다 GitHub Releases에서 정식
 
 ## Linux 서버
 
-[릴리스 목록](https://github.com/ChoongGhee/C-Talk-public/releases)에서 Linux 배포 파일이 있는 버전의 `ctalk-server-<버전>-linux-x86_64.tar.gz`를 풀고 [Linux 배포 문서](../deploy/linux/README.md)에 따라 설치합니다. 클라이언트 업데이트에서 서버 프로토콜이 유지되면 기존 서버를 계속 사용합니다.
+[Linux 서버 v0.2.6](https://github.com/ChoongGhee/C-Talk-public/releases/tag/v0.2.6)의 `ctalk-server-0.2.6-linux-x86_64.tar.gz`를 풀고 [Linux 배포 문서](../deploy/linux/README.md)에 따라 설치합니다. Ubuntu 16.04에서도 같은 바이너리를 사용하며 기존 Windows v0.2.5 클라이언트와 호환됩니다.
 
 ## 소스에서 빌드
 
@@ -36,7 +36,7 @@ powershell -NoProfile -File scripts/build-windows-release.ps1
 Linux에서는 PostgreSQL이 있는 호스트에 서버를 네이티브 바이너리로 배포합니다.
 
 ```sh
-cargo build --locked --release -p ctalk-server
+sh scripts/build-linux-release.sh
 ```
 
 서버 주소, TLS와 첫 계정 설정은 [Linux 배포 문서](../deploy/linux/README.md)를 따릅니다.

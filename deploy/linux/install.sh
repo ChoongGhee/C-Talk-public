@@ -2,16 +2,22 @@
 set -eu
 
 if [ "$#" -lt 1 ] || [ ! -f "$1" ] || [ ! -x "$1" ]; then
-    printf 'Usage: sudo sh deploy/linux/install.sh /path/to/ctalk-server [--host <DNS-or-IPv4> [bind-IPv4] [--port <1-65535>]]\n' >&2
+    printf 'Usage: sudo sh deploy/linux/install.sh /path/to/ctalk-server [--check] [--host <DNS-or-IPv4> [bind-IPv4] [--port <1-65535>]]\n' >&2
     exit 2
 fi
 
 deploy_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$deploy_dir/setup.sh"
 . "$deploy_dir/systemd.sh"
+. "$deploy_dir/preflight.sh"
 require_root
-binary=$1
+binary=$(CDPATH= cd -- "$(dirname -- "$1")" && printf '%s/%s' "$(pwd)" "$(basename -- "$1")")
 shift
+check_only=no
+if [ "${1:-}" = --check ]; then
+    check_only=yes
+    shift
+fi
 hostname=
 address=
 requested_port=
@@ -32,16 +38,26 @@ if [ "$#" -gt 0 ]; then
         validate_port "$requested_port"
     fi
 fi
-detect_systemd
-
-passfile=/etc/ctalk/pgpass
-if [ -L "$passfile" ] || { [ -e "$passfile" ] && [ ! -f "$passfile" ]; }; then
-    printf 'Expected a regular password file at %s.\n' "$passfile" >&2
-    exit 1
+environment_file=$config/server.env
+if [ -f "$environment_file" ]; then
+    bind=$(setting CTALK_BIND)
+elif [ -n "$hostname" ]; then
+    environment_file=$deploy_dir/../../.env.example
+    bind=$address:${requested_port:-443}
+else
+    environment_file=$deploy_dir/../../.env.example
+    bind=$(setting CTALK_BIND "$environment_file")
 fi
+port=${bind##*:}
+validate_port "$port"
+if [ -n "$requested_port" ] && [ "$port" -ne "$requested_port" ]; then
+    fail 'The existing server.env defines the port. Edit CTALK_BIND to change it.'
+fi
+preflight
+[ "$check_only" = no ] || exit 0
 
 unit=$(mktemp)
-trap 'rm -f -- "$unit"' 0
+trap 'rm -f -- "$unit" "$unit.env" "$unit.host"' 0
 if [ "$pgpass_mode" = credential ]; then
     owner=root
     cp -- "$deploy_dir/ctalk-server.service" "$unit"
@@ -50,6 +66,12 @@ else
     sed -e '/^LoadCredential=/d' \
         -e "s#^Environment=PGPASSFILE=.*#Environment=PGPASSFILE=$passfile#" \
         "$deploy_dir/ctalk-server.service" > "$unit"
+fi
+if [ "$systemd_major" -lt 240 ]; then
+    sed -i 's/^Type=exec$/Type=simple/' "$unit"
+fi
+if [ "$systemd_major" -lt 232 ]; then
+    sed -i 's/^ProtectSystem=strict$/ProtectSystem=full/' "$unit"
 fi
 
 getent group ctalk >/dev/null || groupadd --system ctalk
@@ -66,12 +88,6 @@ if [ ! -e /etc/ctalk/server.env ]; then
         install -o root -g root -m 0600 "$deploy_dir/../../.env.example" /etc/ctalk/server.env
     fi
 fi
-bind=$(setting CTALK_BIND)
-port=${bind##*:}
-validate_port "$port"
-if [ -n "$requested_port" ] && [ "$port" -ne "$requested_port" ]; then
-    fail 'The existing server.env defines the port. Edit CTALK_BIND to change it.'
-fi
 if [ "$port" -lt 1024 ]; then
     sed -i '/^NoNewPrivileges=/a AmbientCapabilities=CAP_NET_BIND_SERVICE\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE' "$unit"
 fi
@@ -82,11 +98,8 @@ else
     install -o "$owner" -g "$owner" -m 0600 /dev/null "$passfile"
 fi
 if [ -n "$hostname" ]; then
-    if [ -f "$config/server-host" ] && [ "$(cat "$config/server-host")" != "$hostname" ]; then
-        fail 'This installation already uses a different server identity. See the deployment guide.'
-    fi
     ensure_packages
-    ensure_database
+    ensure_database "$binary"
     prepare_tls "$hostname" install "${bind%:*}"
     printf '%s\n' "$hostname" > "$unit.host"
     install -m 0600 "$unit.host" "$config/server-host"
