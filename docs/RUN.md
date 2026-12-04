@@ -5,7 +5,7 @@
 ## Windows 클라이언트
 
 1. [최신 릴리스](https://github.com/ChoongGhee/C-Talk-public/releases/latest)에서 `CTalk-Setup-<버전>-x64.exe`를 내려받아 설치합니다.
-2. [설정 예제](../client-config.example.json)를 `%APPDATA%\org.ctalk.portfolio\server.json`에 저장하고 `serverUrl`을 사용할 서버의 HTTPS 주소로 변경합니다. 기존 공개판을 사용 중이면 저장된 설정을 재사용합니다.
+2. [설정 예제](../client-config.example.json)를 `%APPDATA%\org.ctalk\server.json`에 저장하고 `serverUrl`을 사용할 서버의 HTTPS 주소로 변경합니다. 이전 공개판에서 옮길 때는 기존 설정 폴더의 `server.json`과 공개 CA 파일을 새 폴더에 복사합니다.
 3. 서버가 사설 CA를 사용하면 공개 CA 파일을 `server.json`과 같은 폴더에 복사하고 파일명을 `caCertificate`에 지정합니다.
 4. C:Talk을 실행해 서버에서 발급받은 계정으로 로그인합니다. 설정을 변경했다면 트레이에서 종료한 후 다시 실행합니다.
 

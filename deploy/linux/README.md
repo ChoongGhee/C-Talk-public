@@ -96,7 +96,7 @@ sudo -u postgres psql -d postgres -v ON_ERROR_STOP=1 -c 'REVOKE CONNECT ON DATAB
 - `CTALK_BIND`에는 승인된 서버 인터페이스 IP와 서비스 포트를 지정한다. 예제는 로컬 확인용 루프백 값이다. 승인된 클린룸 PC에서 이 서비스 포트에 접근할 수 있도록 대상 호스트의 방화벽 정책을 적용한다.
 - `CTALK_SESSION_MAX_SECONDS`는 새 로그인 세션의 최대 수명을 초 단위로 정한다. 생략 시 43,200초(12시간)이며 300~604,800초 범위에서 설정할 수 있다. 실행 중인 클라이언트는 5분 갱신 창 안에서 같은 세션을 연장한다. 이미 발급된 세션은 발급 당시의 상한을 따른다.
 - 서버 인증서와 중간 인증서 체인을 `CTALK_TLS_CERT` 위치에, 서버 키를 `CTALK_TLS_KEY` 위치에 둔다. 두 파일을 `root:ctalk`, 권한 `0640`으로 설치한다. 인증서 SAN에는 클라이언트가 접속하는 IP 또는 DNS 이름이 있어야 한다.
-- Windows에 CA를 신뢰하도록 구성하거나, [클라이언트 예제](../../client-config.example.json)를 `%APPDATA%\org.ctalk.portfolio\server.json`으로 복사해 `serverUrl`과 `caCertificate`를 지정한다. 주소를 바꾼 뒤 트레이에서 종료하고 다시 실행하면 반영된다.
+- Windows에 CA를 신뢰하도록 구성하거나, [클라이언트 예제](../../client-config.example.json)를 `%APPDATA%\org.ctalk\server.json`으로 복사해 `serverUrl`과 `caCertificate`를 지정한다. 주소를 바꾼 뒤 트레이에서 종료하고 다시 실행하면 반영된다.
 
 ## 시작, 상태 확인 및 업데이트
 

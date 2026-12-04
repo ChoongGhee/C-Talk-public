@@ -2,7 +2,7 @@
   "productName": "CTalk",
   "mainBinaryName": "CTalk",
   "version": "0.2.1",
-  "identifier": "org.ctalk.portfolio",
+  "identifier": "org.ctalk",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "beforeBuildCommand": "pnpm build",
