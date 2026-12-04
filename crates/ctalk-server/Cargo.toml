@@ -13,6 +13,7 @@ ctalk-protocol.workspace = true
 getrandom = "0.4"
 rpassword = "7"
 rustls.workspace = true
+rustls-pemfile = "2"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
@@ -22,11 +23,14 @@ sqlx = { version = "0.9", default-features = false, features = [
 ] }
 time.workspace = true
 tokio.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tower-service = "0.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json"] }
 sysinfo = { version = "0.37", default-features = false, features = ["disk", "system"] }
 unicode-normalization = "0.1"
 uuid.workspace = true
+x509-parser = "0.18"
 
 [dev-dependencies]
 ctalk-client.workspace = true

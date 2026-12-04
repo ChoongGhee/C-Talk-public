@@ -18,9 +18,52 @@ backup() {
     printf 'Backup: %s\n' "$dir"
 }
 
+export_logs() {
+    shared=
+    if [ "${1:-}" = --shared ]; then shared=--shared; shift; fi
+    [ "$#" -le 2 ] || fail 'Usage: sudo sh deploy/linux/manage.sh export-logs [--shared] [since] [until]'
+    since=${1:-1 hour ago}
+    until=${2:-now}
+    umask 077
+    install -d -m 0700 /var/lib/ctalk/diagnostics
+    destination=$(mktemp -d /var/lib/ctalk/diagnostics/export.XXXXXXXX)
+    trap 'rm -f "$destination/journal.tmp"' EXIT
+    journalctl --unit "$service" _COMM=ctalk-server --since "$since" --until "$until" \
+        --lines 10000 --output=cat --no-pager > "$destination/journal.tmp" ||
+        fail 'Unable to export the requested journal range.'
+    "$server" filter-diagnostic-logs ${shared:+"$shared"} < "$destination/journal.tmp" > "$destination/server.jsonl" ||
+        fail 'Unable to filter server diagnostic records. Update the server binary with this script.'
+    rm -f "$destination/journal.tmp"
+    trap - EXIT
+    {
+        printf 'Export UTC: %s\nSince: %s\nUntil: %s\n' "$(date -u +%FT%TZ)" "$since" "$until"
+        "$server" --version 2>/dev/null || printf 'Server version unavailable\n'
+        systemctl show "$service" -p ActiveState -p SubState -p MainPID -p Result -p ExecMainStatus || :
+        if [ -z "$shared" ]; then
+            printf 'Configured listen address: %s\n' "$(setting CTALK_BIND)"
+        fi
+        if leaf=$(setting CTALK_TLS_CERT) && [ -r "$leaf" ]; then
+            if [ -z "$shared" ]; then
+                openssl x509 -in "$leaf" -noout -dates -sha256 -fingerprint -ext subjectAltName || :
+            else
+                openssl x509 -in "$leaf" -noout -dates -sha256 -fingerprint || :
+            fi
+        fi
+        if db=$(database_url) && PGCONNECT_TIMEOUT=3 PGPASSFILE=$passfile \
+            psql -X -w "$db" -Atqc 'SELECT 1' >/dev/null 2>&1; then
+            printf 'PostgreSQL: reachable\n'
+        else
+            printf 'PostgreSQL: unavailable\n'
+        fi
+        printf 'Startup metadata is available in captured server_ready journal entries.\n'
+    } > "$destination/metadata.txt"
+    printf 'Diagnostic export: %s\n' "$destination"
+}
+
 case "${1:-}" in
     status|start|stop|restart) systemctl "$1" "$service" ;;
     logs) journalctl -u "$service" -n 100 --no-pager ;;
+    export-logs) shift; export_logs "$@" ;;
     backup) backup ;;
     update)
         [ "$#" -ge 2 ] && [ -f "$2" ] && [ -x "$2" ] ||
@@ -80,5 +123,5 @@ case "${1:-}" in
         systemctl restart "$service"
         readiness || fail 'Renewal readiness failed. Restore the TLS pair from the backup before restarting.'
         ;;
-    *) fail 'Usage: sudo sh deploy/linux/manage.sh {status|start|stop|restart|logs|backup|update|renew-cert}' ;;
+    *) fail 'Usage: sudo sh deploy/linux/manage.sh {status|start|stop|restart|logs|export-logs|backup|update|renew-cert}' ;;
 esac

@@ -3,6 +3,7 @@ pub mod diagnostics;
 mod storage;
 mod sync;
 mod transport;
+pub use transport::{ProbeReport, ProbeStep};
 
 pub use storage::{Delivery, Pending};
 pub use transport::{ClientError, LoginFailure, LoginStage, ServerApiClient};

@@ -27,11 +27,16 @@ use tokio_tungstenite::{
 };
 use uuid::Uuid;
 
+mod probe;
+pub use probe::{ProbeReport, ProbeStep};
+const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+
 pub(crate) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 #[derive(Debug)]
 pub enum ClientError {
     Configuration,
+    InvalidCertificate,
     Network,
     Protocol,
     Storage,
@@ -75,7 +80,7 @@ impl LoginStage {
 impl ClientError {
     pub fn code(&self) -> ErrorCode {
         match self {
-            Self::Configuration => ErrorCode::InvalidRequest,
+            Self::Configuration | Self::InvalidCertificate => ErrorCode::InvalidRequest,
             Self::Network => ErrorCode::Unavailable,
             Self::Protocol => ErrorCode::Unknown,
             Self::Storage => ErrorCode::Unknown,
@@ -280,13 +285,23 @@ impl ServerApiClient {
         if let Some(pem) = ca_pem {
             let certs = rustls_pemfile::certs(&mut io::Cursor::new(pem))
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|_| ClientError::Configuration)?;
+                .map_err(|_| certificate_error())?;
             if certs.is_empty() {
-                return Err(ClientError::Configuration);
+                return Err(certificate_error());
             }
+            let count = certs.len() as u64;
             for cert in certs {
-                roots.add(cert).map_err(|_| ClientError::Configuration)?;
+                roots.add(cert).map_err(|_| certificate_error())?;
             }
+            diag::emit(
+                Level::Info,
+                Module::Tls,
+                Event::CaCertificateParsed,
+                Fields {
+                    count: Some(count),
+                    ..Fields::default()
+                },
+            );
         }
         let tls =
             ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
@@ -299,9 +314,22 @@ impl ServerApiClient {
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
-            .timeout(Duration::from_secs(5))
+            .connect_timeout(HTTP_TIMEOUT)
+            .timeout(HTTP_TIMEOUT)
             .build()
-            .map_err(|_| ClientError::Configuration)?;
+            .map_err(|_| {
+                diag::emit(
+                    Level::Warn,
+                    Module::Http,
+                    Event::HttpClientCreated,
+                    Fields {
+                        failure: Some(Failure::Configuration),
+                        ..Fields::default()
+                    },
+                );
+                ClientError::Configuration
+            })?;
+        diag::note(Level::Info, Module::Http, Event::HttpClientCreated);
         Ok(Self {
             base,
             http,
@@ -315,6 +343,10 @@ impl ServerApiClient {
 
     pub(crate) fn scope(&self) -> &str {
         self.base.as_str()
+    }
+
+    pub fn configured_origin(&self) -> &str {
+        self.scope()
     }
 
     pub async fn sync(
@@ -583,32 +615,83 @@ impl ServerApiClient {
     }
 }
 
-fn login_failure(error: &reqwest::Error) -> LoginFailure {
+fn certificate_error() -> ClientError {
+    diag::emit(
+        Level::Warn,
+        Module::Tls,
+        Event::CaCertificateParsed,
+        Fields {
+            failure: Some(Failure::InvalidCertificate),
+            ..Fields::default()
+        },
+    );
+    ClientError::InvalidCertificate
+}
+
+fn tls_failure(tls: &rustls::Error) -> LoginFailure {
     use rustls::CertificateError as Cert;
-    let mut cause = error.source();
-    while let Some(next) = cause {
-        if let Some(tls) = next.downcast_ref::<rustls::Error>() {
-            return match tls {
-                rustls::Error::InvalidCertificate(Cert::UnknownIssuer) => {
-                    LoginFailure::TlsUntrusted
-                }
-                rustls::Error::InvalidCertificate(
-                    Cert::NotValidForName | Cert::NotValidForNameContext { .. },
-                ) => LoginFailure::TlsName,
-                rustls::Error::InvalidCertificate(
-                    Cert::Expired
-                    | Cert::ExpiredContext { .. }
-                    | Cert::NotValidYet
-                    | Cert::NotValidYetContext { .. },
-                ) => LoginFailure::TlsTime,
-                _ => LoginFailure::Tls,
-            };
-        }
-        cause = next
-            .downcast_ref::<io::Error>()
+    match tls {
+        rustls::Error::InvalidCertificate(Cert::UnknownIssuer) => LoginFailure::TlsUntrusted,
+        rustls::Error::InvalidCertificate(
+            Cert::NotValidForName | Cert::NotValidForNameContext { .. },
+        ) => LoginFailure::TlsName,
+        rustls::Error::InvalidCertificate(
+            Cert::Expired
+            | Cert::ExpiredContext { .. }
+            | Cert::NotValidYet
+            | Cert::NotValidYetContext { .. },
+        ) => LoginFailure::TlsTime,
+        _ => LoginFailure::Tls,
+    }
+}
+
+fn error_chain<'a>(
+    error: &'a (dyn StdError + 'static),
+) -> impl Iterator<Item = &'a (dyn StdError + 'static)> {
+    std::iter::successors(Some(error), |&next| {
+        next.downcast_ref::<io::Error>()
             .and_then(io::Error::get_ref)
-            .map(|inner| inner as &dyn StdError)
-            .or_else(|| next.source());
+            .map(|inner| inner as &(dyn StdError + 'static))
+            .or_else(|| next.source())
+    })
+    .take(12)
+}
+
+fn cause_fields(error: &(dyn StdError + 'static)) -> Fields {
+    use diag::Cause;
+    let mut fields = Fields::default();
+    for cause in error_chain(error) {
+        if let Some(socket) = cause.downcast_ref::<io::Error>() {
+            fields.socket_error = fields.socket_error.or(socket.raw_os_error());
+            let kind = match socket.kind() {
+                io::ErrorKind::ConnectionRefused => Cause::ConnectionRefused,
+                io::ErrorKind::ConnectionReset => Cause::ConnectionReset,
+                io::ErrorKind::ConnectionAborted => Cause::ConnectionAborted,
+                io::ErrorKind::NetworkUnreachable => Cause::NetworkUnreachable,
+                io::ErrorKind::HostUnreachable => Cause::HostUnreachable,
+                io::ErrorKind::TimedOut => Cause::TimedOut,
+                io::ErrorKind::UnexpectedEof => Cause::UnexpectedEof,
+                _ => Cause::Io,
+            };
+            if fields.cause.is_none() || !matches!(kind, Cause::Io) {
+                fields.cause = Some(kind);
+            }
+        }
+        if let Some(tls) = cause.downcast_ref::<rustls::Error>() {
+            fields.cause = Some(match tls {
+                rustls::Error::InvalidCertificate(_) => Cause::TlsCertificate,
+                rustls::Error::PeerIncompatible(_) => Cause::TlsNegotiation,
+                rustls::Error::AlertReceived(_) => Cause::TlsAlert,
+                _ => Cause::Tls,
+            });
+        }
+    }
+    fields
+}
+
+fn login_failure(error: &reqwest::Error) -> LoginFailure {
+    if let Some(tls) = error_chain(error).find_map(|cause| cause.downcast_ref::<rustls::Error>()) {
+        return tls_failure(tls);
     }
     if error.is_timeout() {
         LoginFailure::Timeout
@@ -724,6 +807,8 @@ async fn send(builder: RequestBuilder) -> Result<ObservedResponse, reqwest::Erro
         method: Some(method),
         route: Some(diagnostic_route(request.url().path())),
         request_id: Some(request_id),
+        connect_timeout_ms: Some(HTTP_TIMEOUT.as_millis() as u64),
+        timeout_ms: Some(request.timeout().unwrap_or(&HTTP_TIMEOUT).as_millis() as u64),
         ..Fields::default()
     };
     let important = authentication_route(fields.route);
@@ -747,6 +832,7 @@ async fn send(builder: RequestBuilder) -> Result<ObservedResponse, reqwest::Erro
             Ok(ObservedResponse { response, fields })
         }
         Err(error) => {
+            let details = cause_fields(&error);
             diag::emit(
                 Level::Warn,
                 Module::Http,
@@ -754,6 +840,8 @@ async fn send(builder: RequestBuilder) -> Result<ObservedResponse, reqwest::Erro
                 Fields {
                     failure: Some(login_failure(&error).into()),
                     duration_ms: diag::elapsed(start),
+                    cause: details.cause,
+                    socket_error: details.socket_error,
                     ..fields
                 },
             );

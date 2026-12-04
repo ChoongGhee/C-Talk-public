@@ -203,11 +203,38 @@ async fn record_request(
     };
     let request_id = request_id(request.headers());
     request.extensions_mut().insert(RequestId(request_id));
+    let connection_id = request
+        .extensions()
+        .get::<crate::diagnostics::ConnectionId>()
+        .map(|id| id.0);
+    let is_probe = request
+        .headers()
+        .get(ctalk_protocol::DIAGNOSTIC_HEADER)
+        .is_some_and(|value| value == "network");
+    let route = route.as_ref().map_or("<unmatched>", MatchedPath::as_str);
+    let important = is_probe || matches!(route, DISCOVERY_PATH | LOGIN_PATH | RENEW_PATH);
+    let kind = if is_probe { "diagnostic" } else { "service" };
     let start = Instant::now();
+    let run_id = crate::diagnostics::run_id();
+    if important {
+        tracing::info!(event = "http_request_received", %run_id, %request_id, connection_id = connection_id.map(tracing::field::display), method, route, kind, "HTTP request received");
+    } else {
+        tracing::debug!(event = "http_request_received", %run_id, %request_id, connection_id = connection_id.map(tracing::field::display), method, route, kind, "HTTP request received");
+    }
+    let mut pending = PendingRequest {
+        request_id,
+        connection_id,
+        method,
+        route,
+        start,
+        kind,
+        completed: false,
+    };
     let mut response = next
         .run(request)
         .instrument(tracing::info_span!("http_request", %request_id))
         .await;
+    pending.completed = true;
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -217,19 +244,55 @@ async fn record_request(
     response
         .headers_mut()
         .insert(REQUEST_ID_HEADER, request_id_value);
-    let route = route.as_ref().map_or("<unmatched>", MatchedPath::as_str);
     if response.status().is_server_error() {
         state
             .monitor
             .record_error(method, route, response.status().as_u16());
     }
+    let status = response.status();
+    let error_code = response.extensions().get::<ErrorCode>();
     tracing::info!(
-        %request_id, %method, route,
-        error_code = response.extensions().get::<ErrorCode>().map(tracing::field::debug),
-        status = response.status().as_u16(), elapsed_ms = start.elapsed().as_millis() as u64,
+        event = if status.is_client_error() || status.is_server_error() { "http_request_failed" } else { "http_request_completed" },
+        %run_id, %request_id, connection_id = connection_id.map(tracing::field::display), %method, route, kind,
+        error_code = error_code.map(tracing::field::debug),
+        status = status.as_u16(), elapsed_ms = start.elapsed().as_millis() as u64,
         "HTTP request",
     );
+    let transition = match (route, method, status.is_success(), error_code) {
+        (LOGIN_PATH | ctalk_protocol::INITIAL_PASSWORD_PATH, "POST", true, _) => {
+            Some("session_created")
+        }
+        (RENEW_PATH, "POST", true, _) => Some("session_renewed"),
+        (SESSION_PATH, "DELETE", true, _) => Some("session_revoked"),
+        (_, _, _, Some(ErrorCode::SessionExpired)) if important => Some("session_expired"),
+        (_, _, _, Some(ErrorCode::SessionRevoked)) if important => Some("session_revoked"),
+        _ => None,
+    };
+    if let Some(event) = transition {
+        tracing::info!(event, %run_id, %request_id, connection_id = connection_id.map(tracing::field::display), route, "Session state observed");
+    }
     response
+}
+
+struct PendingRequest<'a> {
+    request_id: Uuid,
+    connection_id: Option<Uuid>,
+    method: &'static str,
+    route: &'a str,
+    start: Instant,
+    kind: &'static str,
+    completed: bool,
+}
+
+impl Drop for PendingRequest<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            tracing::warn!(event = "http_request_cancelled", run_id = %crate::diagnostics::run_id(),
+                request_id = %self.request_id, connection_id = self.connection_id.map(tracing::field::display),
+                method = self.method, route = self.route, kind = self.kind,
+                elapsed_ms = self.start.elapsed().as_millis() as u64, "HTTP handler cancelled");
+        }
+    }
 }
 
 #[derive(Serialize)]

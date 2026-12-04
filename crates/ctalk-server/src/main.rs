@@ -1,5 +1,6 @@
 mod admin;
 mod auth;
+mod diagnostics;
 mod directory;
 mod history;
 mod history_archive;
@@ -15,10 +16,14 @@ mod synchronization;
 #[cfg(test)]
 mod tests;
 
-use axum_server::{tls_rustls::RustlsConfig, Handle};
+use axum_server::{
+    tls_rustls::{RustlsAcceptor, RustlsConfig},
+    Handle,
+};
 use ctalk_protocol::Role;
 use sqlx::{postgres::PgPoolOptions, ConnectOptions};
 use std::{env, error::Error, net::SocketAddr, time::Duration};
+use tracing_subscriber::{filter::filter_fn, prelude::*};
 
 type MainError = Box<dyn Error>;
 
@@ -55,8 +60,42 @@ fn action() -> Result<Action, MainError> {
 
 #[tokio::main]
 async fn main() -> Result<(), MainError> {
-    tracing_subscriber::fmt().json().init();
+    if env::args().skip(1).eq(["--version"]) {
+        println!("ctalk-server {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if env::args().skip(1).eq(["filter-diagnostic-logs"]) {
+        return Ok(diagnostics::filter_journal(false)?);
+    }
+    if env::args()
+        .skip(1)
+        .eq(["filter-diagnostic-logs", "--shared"])
+    {
+        return Ok(diagnostics::filter_journal(true)?);
+    }
+    let level = match env::var("CTALK_LOG_LEVEL").as_deref() {
+        Ok("TRACE") => tracing::Level::TRACE,
+        Ok("DEBUG") => tracing::Level::DEBUG,
+        _ => tracing::Level::INFO,
+    };
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_filter(filter_fn(move |meta| {
+                    if meta.target() == "ctalk_server"
+                        || meta.target().starts_with("ctalk_server::")
+                    {
+                        *meta.level() <= level
+                    } else {
+                        *meta.level() <= tracing::Level::WARN
+                    }
+                })),
+        )
+        .init();
     let action = action()?;
+    tracing::info!(event = "server_starting", run_id = %diagnostics::run_id(), version = env!("CARGO_PKG_VERSION"), "Server starting");
+    let db_started = std::time::Instant::now();
     let options = env::var("DATABASE_URL")
         .map_err(|_| "Set DATABASE_URL for PostgreSQL")?
         .parse::<sqlx::postgres::PgConnectOptions>()
@@ -68,13 +107,20 @@ async fn main() -> Result<(), MainError> {
         .connect_with(options)
         .await
         .map_err(|error| {
+            tracing::error!(event = "database_connection_failed", run_id = %diagnostics::run_id(), "PostgreSQL connection failed");
             http::log_database_error(&error);
             "PostgreSQL connection failed"
         })?;
+    tracing::info!(event = "database_connected", run_id = %diagnostics::run_id(), elapsed_ms = db_started.elapsed().as_millis() as u64, "PostgreSQL connected");
+    let migrate_started = std::time::Instant::now();
     sqlx::migrate!()
         .run(&pool)
         .await
-        .map_err(|_| "PostgreSQL migration failed")?;
+        .map_err(|_| {
+            tracing::error!(event = "database_migration_failed", run_id = %diagnostics::run_id(), "PostgreSQL migration failed");
+            "PostgreSQL migration failed"
+        })?;
+    tracing::info!(event = "database_migrated", run_id = %diagnostics::run_id(), elapsed_ms = migrate_started.elapsed().as_millis() as u64, "PostgreSQL migrations checked");
 
     match action {
         Action::CreateUser {
@@ -102,13 +148,20 @@ async fn main() -> Result<(), MainError> {
             rustls::crypto::ring::default_provider()
                 .install_default()
                 .map_err(|_| "TLS provider is already configured")?;
-            let tls = RustlsConfig::from_pem_file(
-                env::var_os("CTALK_TLS_CERT")
-                    .ok_or("Set CTALK_TLS_CERT to the PEM certificate path")?,
-                env::var_os("CTALK_TLS_KEY").ok_or("Set CTALK_TLS_KEY to the PEM key path")?,
-            )
-            .await
-            .map_err(|_| "Could not load TLS certificate and key")?;
+            let cert = env::var_os("CTALK_TLS_CERT")
+                .ok_or("Set CTALK_TLS_CERT to the PEM certificate path")?;
+            let key =
+                env::var_os("CTALK_TLS_KEY").ok_or("Set CTALK_TLS_KEY to the PEM key path")?;
+            let tls_error = |reason: &'static str| {
+                tracing::error!(event = "tls_configuration_failed", run_id = %diagnostics::run_id(), reason, "TLS configuration failed");
+                "Could not load TLS certificate and key"
+            };
+            let certificate = std::fs::read(cert).map_err(|_| tls_error("certificate_read"))?;
+            let key = std::fs::read(key).map_err(|_| tls_error("key_read"))?;
+            let tls = RustlsConfig::from_pem(certificate.clone(), key)
+                .await
+                .map_err(|_| tls_error("certificate_or_key_parse"))?;
+            diagnostics::certificate(&certificate);
             let indexed = search::backfill(&pool).await?;
             if indexed > 0 {
                 tracing::info!(rows = indexed, "Message search keys initialized");
@@ -122,7 +175,10 @@ async fn main() -> Result<(), MainError> {
             };
             let state =
                 auth::State::new(pool, policy)?.with_session_lifetime(session_max_seconds)?;
-            let listener = std::net::TcpListener::bind(addr)?;
+            let listener = std::net::TcpListener::bind(addr).map_err(|error| {
+                tracing::error!(event = "listen_failed", run_id = %diagnostics::run_id(), address = %addr, reason = ?error.kind(), "Server bind failed");
+                error
+            })?;
             listener.set_nonblocking(true)?;
             let handle = Handle::new();
             let shutdown = handle.clone();
@@ -132,10 +188,13 @@ async fn main() -> Result<(), MainError> {
                 connections.stop_all();
                 shutdown.graceful_shutdown(Some(Duration::from_secs(5)));
             });
-            tracing::info!(address = %listener.local_addr()?, ?policy, "C:Talk HTTPS ready");
-            axum_server::from_tcp_rustls(listener, tls)?
+            let router = http::router(state);
+            tracing::info!(event = "http_router_initialized", run_id = %diagnostics::run_id(), "HTTP router initialized");
+            tracing::info!(event = "server_ready", run_id = %diagnostics::run_id(), address = %listener.local_addr()?, ?policy, "C:Talk HTTPS ready");
+            axum_server::from_tcp(listener)?
+                .acceptor(diagnostics::ObservedAcceptor(RustlsAcceptor::new(tls)))
                 .handle(handle)
-                .serve(http::router(state).into_make_service())
+                .serve(router.into_make_service())
                 .await?;
         }
     }

@@ -16,6 +16,7 @@ pub use sync::*;
 
 pub const VERSION: u32 = 1;
 pub const REQUEST_ID_HEADER: &str = "x-request-id";
+pub const DIAGNOSTIC_HEADER: &str = "x-ctalk-diagnostic";
 pub const READ_UPDATES_HEADER: &str = "x-ctalk-read-updates";
 pub const SUBPROTOCOL: &str = "ctalk.v1";
 pub const DISCOVERY_PATH: &str = "/api/protocol";

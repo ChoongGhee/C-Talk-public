@@ -1,10 +1,15 @@
-use ctalk_client::{Policy, ServerApiClient, SessionManager};
+use ctalk_client::{
+    diagnostics::{self as diag, ConfigSource, Event, Failure, Fields, Level, ProbePhase},
+    ClientError, Policy, ProbeReport, ProbeStep, ServerApiClient, SessionManager,
+};
 use serde::Deserialize;
 use std::{
     error::Error,
     fs,
     io::Write,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    time::Instant,
 };
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
@@ -17,23 +22,16 @@ struct Settings {
 }
 
 pub(super) fn load(app: &AppHandle) -> Result<SessionManager, String> {
+    let api = read_api(app, None).map_err(|(_, error)| error)?;
     let directory = data_directory(app).map_err(|_| "설정 폴더를 열 수 없습니다.".to_string())?;
-    let path = directory.join("server.json");
-    if let Some(override_path) = std::env::var_os("CTALK_CONFIG").map(PathBuf::from) {
-        return read(&override_path, &directory);
-    }
-    let configured = if path.is_file() {
-        path.clone()
-    } else {
-        app.path()
-            .resource_dir()
-            .map(|root| root.join("deployment/server.json"))
-            .unwrap_or_else(|_| path.clone())
-    };
-    if !configured.is_file() {
-        return Err(format!("서버 설정 파일이 필요합니다. {}", path.display()));
-    }
-    read(&configured, &directory)
+    let client_instance_id = instance_id(&directory)
+        .map_err(|_| "이 PC의 설정 폴더에 클라이언트 ID를 확인하거나 저장할 수 없습니다.")?;
+    Ok(SessionManager::new(
+        api,
+        client_instance_id,
+        Policy::default(),
+        directory.join("ctalk-cache"),
+    ))
 }
 
 pub(super) fn data_directory(app: &AppHandle) -> tauri::Result<PathBuf> {
@@ -47,25 +45,161 @@ pub(super) fn data_directory(app: &AppHandle) -> tauri::Result<PathBuf> {
     app.path().app_config_dir()
 }
 
-fn read(path: &Path, directory: &Path) -> Result<SessionManager, String> {
-    let config = fs::read(path).map_err(|_| "서버 설정 파일을 읽을 수 없습니다.")?;
-    let settings: Settings = serde_json::from_slice(&config)
-        .map_err(|_| "server.json 형식과 serverUrl, caCertificate 항목을 확인하세요.")?;
+fn read_api(
+    app: &AppHandle,
+    operation: Option<Uuid>,
+) -> Result<ServerApiClient, (Failure, String)> {
+    let mut fields = Fields {
+        operation_id: operation,
+        ..Fields::default()
+    };
+    let log =
+        |event, fields, local| super::diagnostics::configuration(Level::Info, event, fields, local);
+    let fail = |event, fields, failure, message| {
+        super::diagnostics::configuration(
+            Level::Warn,
+            event,
+            Fields {
+                failure: Some(failure),
+                ..fields
+            },
+            None,
+        );
+        (failure, message)
+    };
+    log(Event::ConfigurationLoadStarted, fields, None);
+    let directory = data_directory(app).map_err(|_| {
+        fail(
+            Event::ConfigurationFileResolved,
+            fields,
+            Failure::FileRead,
+            "설정 폴더를 열 수 없습니다.".into(),
+        )
+    })?;
+    let default = directory.join("server.json");
+    let bundled = app
+        .path()
+        .resource_dir()
+        .ok()
+        .map(|root| root.join("deployment/server.json"));
+    let (path, source) = if let Some(path) = std::env::var_os("CTALK_CONFIG") {
+        (PathBuf::from(path), ConfigSource::Environment)
+    } else if let Some(path) = bundled.filter(|path| !default.is_file() && path.is_file()) {
+        (path, ConfigSource::Bundle)
+    } else {
+        (default, ConfigSource::Default)
+    };
+    fields.config_source = Some(source);
+    log(
+        Event::ConfigurationFileResolved,
+        fields,
+        Some(path.display().to_string()),
+    );
+    let read_failure = |error: &std::io::Error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Failure::FileMissing
+        } else {
+            Failure::FileRead
+        }
+    };
+    let config = fs::read(&path).map_err(|error| {
+        fail(
+            Event::ConfigurationFileRead,
+            fields,
+            read_failure(&error),
+            format!("서버 설정 파일을 읽을 수 없습니다. {}", path.display()),
+        )
+    })?;
+    log(Event::ConfigurationFileRead, fields, None);
+    let settings: Settings = serde_json::from_slice(&config).map_err(|_| {
+        fail(
+            Event::ConfigurationParsed,
+            fields,
+            Failure::InvalidConfiguration,
+            "server.json 형식과 serverUrl, caCertificate 항목을 확인하세요.".into(),
+        )
+    })?;
+    log(Event::ConfigurationParsed, fields, None);
     let cert = settings
         .ca_certificate
-        .map(|certificate| fs::read(path.with_file_name(certificate)))
-        .transpose()
-        .map_err(|_| "caCertificate에 지정한 공개 CA 파일을 읽을 수 없습니다.")?;
-    let api = ServerApiClient::new(&settings.server_url, cert.as_deref())
-        .map_err(|_| "HTTPS 서버 주소와 공개 CA 파일 형식을 확인하세요.")?;
-    let client_instance_id = instance_id(directory)
-        .map_err(|_| "이 PC의 설정 폴더에 클라이언트 ID를 확인하거나 저장할 수 없습니다.")?;
-    Ok(SessionManager::new(
-        api,
-        client_instance_id,
-        Policy::default(),
-        directory.join("ctalk-cache"),
-    ))
+        .map(|certificate| {
+            let ca_path = path.with_file_name(certificate);
+            log(
+                Event::CaFileResolved,
+                fields,
+                Some(ca_path.display().to_string()),
+            );
+            let bytes = fs::read(&ca_path).map_err(|error| {
+                fail(
+                    Event::CaFileRead,
+                    fields,
+                    read_failure(&error),
+                    "caCertificate에 지정한 공개 CA 파일을 읽을 수 없습니다.".into(),
+                )
+            })?;
+            log(Event::CaFileRead, fields, None);
+            Ok(bytes)
+        })
+        .transpose()?;
+    let api = diag::operation_sync(operation, || {
+        ServerApiClient::new(&settings.server_url, cert.as_deref())
+    })
+    .map_err(|error| {
+        let failure = if matches!(error, ClientError::InvalidCertificate) {
+            Failure::InvalidCertificate
+        } else {
+            Failure::InvalidConfiguration
+        };
+        fail(
+            Event::ConfigurationFailed,
+            fields,
+            failure,
+            "HTTPS 서버 주소와 공개 CA 파일 형식을 확인하세요.".into(),
+        )
+    })?;
+    log(
+        Event::ConfigurationLoaded,
+        fields,
+        Some(api.configured_origin().to_owned()),
+    );
+    Ok(api)
+}
+
+#[tauri::command]
+pub(super) async fn diagnostic_network(app: AppHandle) -> Result<ProbeReport, &'static str> {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    struct Running;
+    impl Drop for Running {
+        fn drop(&mut self) {
+            RUNNING.store(false, Ordering::Release);
+        }
+    }
+    if RUNNING.swap(true, Ordering::AcqRel) {
+        return Err("네트워크 상세 진단이 이미 실행 중입니다.");
+    }
+    let _run = Running;
+    let operation = Uuid::new_v4();
+    let start = Instant::now();
+    let api = tauri::async_runtime::spawn_blocking(move || read_api(&app, Some(operation)))
+        .await
+        .map_err(|_| "설정을 확인할 수 없습니다.")?;
+    let config = ProbeStep {
+        phase: ProbePhase::Configuration,
+        duration_ms: start.elapsed().as_millis() as u64,
+        fields: Fields {
+            failure: api.as_ref().err().map(|(failure, _)| *failure),
+            ..Fields::default()
+        },
+    };
+    let mut report = match api {
+        Ok(api) => diag::operation(Some(operation), api.probe_network()).await,
+        Err(_) => ProbeReport {
+            operation_id: Some(operation),
+            ..ProbeReport::default()
+        },
+    };
+    report.steps.insert(0, config);
+    Ok(report)
 }
 
 fn instance_id(directory: &Path) -> Result<Uuid, Box<dyn Error>> {

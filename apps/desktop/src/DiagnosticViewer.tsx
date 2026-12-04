@@ -2,16 +2,23 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { invoke } from '@tauri-apps/api/core'
 import { Virtuoso } from 'react-virtuoso'
+import { levels, modules, readDiagnosticFile, type Entry } from './diagnosticFiles'
 import './style.css'
 import './diagnosticViewer.css'
 
-const levels = ['TRACE', 'DEBUG', 'INFO', 'WARN', 'ERROR'] as const
-const modules = ['APP', 'UI', 'IPC', 'AUTH', 'HTTP', 'WS', 'DB', 'SYNC', 'LOG']
 type Detail = 'INFO' | 'DEBUG' | 'TRACE'
-type Entry = {
-  sequence: number; timestamp: number; level: typeof levels[number]
-  source: 'react' | 'rust'; module: string; event: string
-  fields: { operationId?: string; requestId?: string } & Record<string, string | number | null>
+const phases = { configuration: '설정 및 CA 인증서', dns: 'DNS / IP 주소', tcp: 'TCP 연결', tls: 'TLS 인증서 검증',
+  http: 'HTTP 프로토콜 요청', parse: '응답 파싱', version: '프로토콜 호환성' } as const
+type ProbeStep = { phase: keyof typeof phases; durationMs: number; fields: Entry['fields'] }
+type Probe = { operationId: string | null; steps: ProbeStep[] }
+const failures: Record<string, string> = {
+  timeout: '응답 시간 초과', dns: '주소를 확인할 수 없음', connection_refused: '연결 거부',
+  connection_reset: '연결이 재설정됨', network_unreachable: '네트워크에 도달할 수 없음',
+  host_unreachable: '서버에 도달할 수 없음', ca_untrusted: '인증서 발급 CA를 신뢰할 수 없음',
+  tls_name: '인증서 SAN과 접속 주소 불일치', tls_time: '인증서 유효 기간 오류',
+  tls_negotiation: 'TLS 프로토콜 협상 실패', invalid_response: '응답 형식 오류',
+  file_missing: '파일 없음', file_read: '파일 읽기 실패', invalid_configuration: '잘못된 서버 설정',
+  invalid_certificate: 'CA 인증서 파싱 실패', unsupported_version: '프로토콜 버전 불일치',
 }
 type Capture = { runId: string; appVersion: string; dropped: number; storageError: boolean; level: Detail; entries: Entry[] }
 type Run = { runId: string; startedAt: number; appVersion: number[] }
@@ -28,7 +35,7 @@ const descriptions: Record<string, string> = {
   directory_cache: '조직도 캐시 확인', dropped_logs: '진단 로그 누락',
 }
 function details(entry: Entry) {
-  const fields = Object.entries(entry.fields).filter(([, value]) => value !== null)
+  const fields = Object.entries(entry.fields).filter(([, value]) => value != null)
   return fields.map(([key, value]) => `${key}=${value}`).join(' · ')
 }
 function asText(entry: Entry) {
@@ -45,13 +52,23 @@ function Viewer() {
   const [keyword, setKeyword] = useState('')
   const [operation, setOperation] = useState('')
   const [request, setRequest] = useState('')
-  const [selected, setSelected] = useState<number>()
+  const [connection, setConnection] = useState('')
+  const [since, setSince] = useState('')
+  const [until, setUntil] = useState('')
+  const [selected, setSelected] = useState<string>()
   const [message, setMessage] = useState('')
   const [readError, setReadError] = useState(false)
   const [history, setHistory] = useState<History>()
   const [pastRun, setPastRun] = useState('')
   const [pastEntries, setPastEntries] = useState<Entry[]>([])
   const [exporting, setExporting] = useState(false)
+  const [format, setFormat] = useState('jsonl')
+  const [showLocal, setShowLocal] = useState(false)
+  const [importing, setImporting] = useState(false)
+  const [imported, setImported] = useState<Entry[]>([])
+  const [probing, setProbing] = useState(false)
+  const [probe, setProbe] = useState<Probe>()
+  const fileInput = useRef<HTMLInputElement>(null)
   const cursor = useRef<number | undefined>(undefined)
 
   useEffect(() => {
@@ -96,15 +113,18 @@ function Viewer() {
   }, [pastRun])
 
   const entries = pastRun ? pastEntries : capture?.entries
-  const rows = useMemo(() => (entries ?? []).filter((entry) =>
+  const rows = useMemo(() => [...(entries ?? []), ...imported].filter((entry) =>
     (!level || entry.level === level) && (!source || entry.source === source) &&
     (!module || entry.module === module) &&
-    (!operation || entry.fields.operationId?.includes(operation.trim().toLowerCase())) &&
-    (!request || entry.fields.requestId?.includes(request.trim().toLowerCase())) &&
-    (!keyword || `${asText(entry)} ${descriptions[entry.event] ?? ''}`.toLowerCase().includes(keyword.trim().toLowerCase())),
+    (!operation.trim() || String(entry.fields.operationId ?? '').includes(operation.trim().toLowerCase())) &&
+    (!request.trim() || String(entry.fields.requestId ?? '').includes(request.trim().toLowerCase())) &&
+    (!connection.trim() || String(entry.fields.connectionId ?? '').includes(connection.trim().toLowerCase())) &&
+    (!since || entry.timestamp >= Date.parse(since)) && (!until || entry.timestamp <= Date.parse(until)) &&
+    (!keyword || `${asText(entry)} ${descriptions[entry.event] ?? ''} ${showLocal ? entry.local ?? '' : ''}`.toLowerCase().includes(keyword.trim().toLowerCase())),
   ).sort((a, b) => a.timestamp - b.timestamp || a.sequence - b.sequence),
-  [entries, keyword, level, module, operation, request, source])
-  const chosen = rows.find((entry) => entry.sequence === selected)
+  [entries, imported, keyword, level, module, operation, request, connection, source, since, until, showLocal])
+  const rowKey = (entry: Entry) => entry.key ?? `${pastRun || capture?.runId}:${entry.sequence}`
+  const chosen = rows.find((entry) => rowKey(entry) === selected)
 
   async function copy(entries: Entry[]) {
     try {
@@ -119,7 +139,9 @@ function Viewer() {
     setExporting(true)
     setMessage('')
     try {
-      const path = await invoke<string>('diagnostic_export', { runId: pastRun || null, all })
+      const path = await invoke<string>('diagnostic_export', {
+        runId: pastRun || null, all, options: { format, includeLocal: showLocal },
+      })
       setMessage(`저장했습니다. ${path}`)
     } catch {
       setMessage('진단 로그를 내보낼 수 없습니다.')
@@ -128,10 +150,36 @@ function Viewer() {
     }
   }
 
+  async function importLogs(file: File) {
+    setImporting(true)
+    try {
+      const { entries, omitted } = await readDiagnosticFile(file)
+      setImported((old) => [...old, ...entries].sort((a, b) => a.timestamp - b.timestamp).slice(-5000))
+      setMessage(`${entries.length}건을 불러왔습니다. 제외 ${omitted}건 · 최근 5,000건까지 표시`)
+    } catch {
+      setMessage('로그를 불러올 수 없습니다. 100MB 이하의 JSONL 또는 journalctl 로그를 선택하세요.')
+    } finally {
+      setImporting(false)
+    }
+  }
+
+  async function runProbe() {
+    setProbing(true)
+    setProbe(undefined)
+    try {
+      setProbe(await invoke<Probe>('diagnostic_network'))
+    } catch {
+      setMessage('네트워크 상세 진단을 시작할 수 없습니다.')
+    } finally {
+      setProbing(false)
+    }
+  }
+
   return <main className="shell diagnostics" data-theme={localStorage.getItem('ctalk.theme') ?? 'light'}>
     <header><h1>C:Talk 진단 로그</h1><span>{pastRun ? '이전 실행' : paused ? '일시정지' : '실시간'} · v{
       (history?.runs.find((run) => run.runId === pastRun)?.appVersion.join('.') ?? capture?.appVersion) ?? '…'
     }</span></header>
+    <section className="diagnostic-filters">
     <div className="diagnostic-controls">
       <label>실행 세션<select aria-label="실행 세션" value={pastRun} onChange={(e) => {
         setSelected(undefined)
@@ -148,7 +196,7 @@ function Viewer() {
         <option value="">전체</option>{levels.map((item) => <option key={item}>{item}</option>)}
       </select></label>
       <label>소스<select aria-label="소스" value={source} onChange={(e) => setSource(e.target.value)}>
-        <option value="">전체</option><option value="react">React</option><option value="rust">Rust</option>
+        <option value="">전체</option><option value="react">React</option><option value="rust">Rust</option><option value="server">서버</option>
       </select></label>
       <label>모듈<select aria-label="모듈" value={module} onChange={(e) => setModule(e.target.value)}>
         <option value="">전체</option>{modules.map((item) => <option key={item}>{item}</option>)}
@@ -156,17 +204,47 @@ function Viewer() {
       <label>검색어<input value={keyword} onChange={(e) => setKeyword(e.target.value)} /></label>
       <label>Operation ID<input value={operation} onChange={(e) => setOperation(e.target.value)} /></label>
       <label>Request ID<input value={request} onChange={(e) => setRequest(e.target.value)} /></label>
+      <label>Connection ID<input value={connection} onChange={(e) => setConnection(e.target.value)} /></label>
+      <label>조회 시작<input type="datetime-local" value={since} onChange={(e) => setSince(e.target.value)} /></label>
+      <label>조회 종료<input type="datetime-local" value={until} onChange={(e) => setUntil(e.target.value)} /></label>
+      <button type="button" disabled={importing} onClick={() => fileInput.current?.click()}>로그 불러오기</button>
+      <input type="file" hidden ref={fileInput} accept=".jsonl,.log,.txt,.json" onChange={(e) => {
+        const file = e.target.files?.[0]
+        e.target.value = ''
+        if (file) void importLogs(file)
+      }} />
+      {imported.length > 0 && <button type="button" onClick={() => setImported([])}>불러온 로그 지우기</button>}
+      <button type="button" disabled={probing} onClick={() => void runProbe()}>
+        {probing ? '네트워크 검사 중…' : '네트워크 상세 진단'}
+      </button>
     </div>
+    {probe && <div className="diagnostic-probe" aria-label="네트워크 상세 진단 결과" role="status">
+      {Object.entries(phases).map(([phase, label]) => {
+        const step = probe.steps.find((item) => item.phase === phase)
+        const code = step?.fields.failure
+        const cause = step?.fields.cause
+        const result = !step ? 'SKIP' : code ? 'FAIL' : 'PASS'
+        const reason = [code, cause].filter((value) => typeof value === 'string').map((value) => failures[String(value)] ?? value).join(' · ')
+        return <span key={phase} data-result={result}><b>{result}</b> {label}
+          {step && <> · {step.durationMs}ms{reason && <> · {reason}</>}
+            {step.fields.socketError != null && <> · OS {step.fields.socketError}</>}</>}
+        </span>
+      })}
+      {probe.operationId && <button type="button" onClick={() => setOperation(probe.operationId ?? '')}>이 검사 로그</button>}
+      <button type="button" onClick={() => setProbe(undefined)}>결과 닫기</button>
+    </div>}
+    </section>
     <div className="diagnostic-list">
       {readError ? <p role="alert" className="empty">진단 로그를 조회할 수 없습니다.</p>
         : !rows.length && <p className="empty">표시할 로그가 없습니다.</p>}
-      <Virtuoso data={rows} followOutput={follow ? () => 'auto' : false} computeItemKey={(_, entry) => entry.sequence}
+      <Virtuoso data={rows} followOutput={follow ? () => 'auto' : false} computeItemKey={(_, entry) => rowKey(entry)}
         itemContent={(_, entry) => <button type="button" className="diagnostic-row"
-          aria-pressed={selected === entry.sequence} onClick={() => setSelected(entry.sequence)}>
+          aria-pressed={selected === rowKey(entry)} onClick={() => setSelected(rowKey(entry))}>
           <time>{time.format(entry.timestamp)}</time><b data-level={entry.level}>{entry.level}</b>
           <span>{entry.module} · {entry.source}</span>
           <span><b>{descriptions[entry.event] ?? entry.event.replaceAll('_', ' ')}</b>
-            <small>{details(entry)}</small></span>
+            <small>{details(entry)}</small>
+            {showLocal && entry.local && <small>{entry.local}</small>}</span>
         </button>} />
     </div>
     <div className="diagnostic-controls">
@@ -179,6 +257,10 @@ function Viewer() {
       }}>화면 비우기</button>
       <button type="button" disabled={!chosen} onClick={() => { if (chosen) void copy([chosen]) }}>선택 복사</button>
       <button type="button" disabled={!rows.length} onClick={() => void copy(rows)}>필터 결과 복사</button>
+      <label>형식<select value={format} onChange={(e) => setFormat(e.target.value)}>
+        <option value="jsonl">JSONL</option><option value="txt">TXT</option><option value="csv">CSV</option>
+      </select></label>
+      <label><input type="checkbox" checked={showLocal} onChange={(e) => setShowLocal(e.target.checked)} /> 로컬 세부정보 표시 및 내보내기</label>
       <button type="button" disabled={exporting} onClick={() => void exportLogs(false)}>이 실행 내보내기</button>
       <button type="button" disabled={exporting} onClick={() => void exportLogs(true)}>전체 내보내기</button>
       <label>수집 수준<select aria-label="수집 수준" value={capture?.level ?? 'INFO'} onChange={(e) => {

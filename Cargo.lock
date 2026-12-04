@@ -853,11 +853,14 @@ dependencies = [
 
 [[package]]
 name = "ctalk-client"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "ctalk-protocol",
  "fastrand",
  "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "reqwest",
  "rusqlite",
  "rustls",
@@ -869,13 +872,14 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite",
  "uuid",
 ]
 
 [[package]]
 name = "ctalk-desktop"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "ctalk-client",
  "ctalk-protocol",
@@ -888,6 +892,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-winrt-notification",
  "tempfile",
+ "time",
  "tokio",
  "uuid",
  "windows-sys 0.61.2",
@@ -896,7 +901,7 @@ dependencies = [
 
 [[package]]
 name = "ctalk-protocol"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "serde",
  "uuid",
@@ -904,7 +909,7 @@ dependencies = [
 
 [[package]]
 name = "ctalk-server"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "argon2",
  "axum",
@@ -917,6 +922,7 @@ dependencies = [
  "rcgen",
  "rpassword",
  "rustls",
+ "rustls-pemfile",
  "serde",
  "serde_json",
  "sha2",
@@ -925,17 +931,20 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite",
  "tower",
+ "tower-service",
  "tracing",
  "tracing-subscriber",
  "unicode-normalization",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]
 name = "ctalk-test-server"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "axum",
  "axum-server",
@@ -2641,7 +2650,7 @@ dependencies = [
 
 [[package]]
 name = "messenger-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "serde",
  "serde_json",

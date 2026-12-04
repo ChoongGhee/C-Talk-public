@@ -1012,13 +1012,6 @@ fn main() {
             let network = session
                 .is_none()
                 .then(|| connection::load(app.handle()).map(Arc::new));
-            if let Some(network) = &network {
-                if network.is_ok() {
-                    diag::note(Level::Info, Module::App, Event::ConfigurationLoaded);
-                } else {
-                    diag::note(Level::Warn, Module::App, Event::ConfigurationFailed);
-                }
-            }
             if let Some(Ok(manager)) = &network {
                 #[cfg(windows)]
                 {
@@ -1146,6 +1139,7 @@ fn main() {
             diagnostics::diagnostic_runs,
             diagnostics::diagnostic_history,
             diagnostics::diagnostic_export,
+            connection::diagnostic_network,
             diagnostics::open_diagnostics,
             check_server,
             login,

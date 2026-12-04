@@ -22,6 +22,7 @@ serde_json.workspace = true
 tempfile = "3"
 serde.workspace = true
 uuid.workspace = true
+time.workspace = true
 tauri-plugin-notification = "2"
 
 [target.'cfg(windows)'.dependencies]

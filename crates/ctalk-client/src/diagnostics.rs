@@ -21,6 +21,9 @@ pub enum Module {
     Ui,
     Ipc,
     Auth,
+    Dns,
+    Tcp,
+    Tls,
     Http,
     Ws,
     Db,
@@ -36,6 +39,17 @@ pub enum Event {
     AppExiting,
     ConfigurationLoaded,
     ConfigurationFailed,
+    ConfigurationLoadStarted,
+    ConfigurationFileResolved,
+    ConfigurationFileRead,
+    ConfigurationParsed,
+    CaFileResolved,
+    CaFileRead,
+    CaCertificateParsed,
+    HttpClientCreated,
+    ProbeStageStarted,
+    ProbeStageCompleted,
+    ProbeStageFailed,
     WindowCreated,
     WindowHidden,
     WindowRestored,
@@ -154,6 +168,50 @@ pub enum Failure {
     Busy,
     Configuration,
     Ipc,
+    FileMissing,
+    FileRead,
+    InvalidConfiguration,
+    InvalidCertificate,
+    UnsupportedVersion,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbePhase {
+    Configuration,
+    Dns,
+    Tcp,
+    Tls,
+    Http,
+    Parse,
+    Version,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigSource {
+    Default,
+    Environment,
+    Bundle,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cause {
+    ConnectionRefused,
+    ConnectionReset,
+    ConnectionAborted,
+    NetworkUnreachable,
+    HostUnreachable,
+    TimedOut,
+    UnexpectedEof,
+    Io,
+    TlsAlert,
+    TlsNegotiation,
+    TlsCertificate,
+    Tls,
+    Http,
+    Dns,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -248,6 +306,18 @@ pub struct Fields {
     pub to: Option<State>,
     pub failure: Option<Failure>,
     pub error_code: Option<ErrorCode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub probe_phase: Option<ProbePhase>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_source: Option<ConfigSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub socket_error: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause: Option<Cause>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connect_timeout_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
 }
 
 tokio::task_local! {
@@ -262,6 +332,10 @@ pub fn install(sink: Sink) {
 
 pub async fn operation<T>(id: Option<Uuid>, action: impl Future<Output = T>) -> T {
     OPERATION.scope(id, action).await
+}
+
+pub fn operation_sync<T>(id: Option<Uuid>, action: impl FnOnce() -> T) -> T {
+    OPERATION.sync_scope(id, action)
 }
 
 pub fn operation_id() -> Option<Uuid> {

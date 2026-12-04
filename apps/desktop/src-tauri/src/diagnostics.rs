@@ -33,7 +33,7 @@ enum Source {
     React,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Entry {
     timestamp: u64,
@@ -43,6 +43,8 @@ pub(super) struct Entry {
     module: Module,
     event: Event,
     fields: Fields,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -166,6 +168,7 @@ fn consume(logger: &Logger, receiver: Receiver<Work>) {
                     count: Some(dropped - reported_drops),
                     ..Fields::default()
                 },
+                local: None,
             });
             reported_drops = dropped;
         }
@@ -177,7 +180,7 @@ fn consume(logger: &Logger, receiver: Receiver<Work>) {
                 if recent.len() == BUFFER_LIMIT {
                     recent.pop_front();
                 }
-                recent.push_back(*entry);
+                recent.push_back(entry.clone());
             }
         }
         if let Some(disk) = &mut disk {
@@ -228,6 +231,37 @@ fn record(
     fields: Fields,
     timestamp: u64,
 ) {
+    record_entry(source, level, module, event, fields, timestamp, None);
+}
+
+pub(super) fn configuration(level: Level, event: Event, fields: Fields, local: Option<String>) {
+    let local = local.map(|detail| {
+        detail
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(512)
+            .collect()
+    });
+    record_entry(
+        Source::Rust,
+        level,
+        Module::App,
+        event,
+        fields,
+        timestamp(),
+        local,
+    );
+}
+
+fn record_entry(
+    source: Source,
+    level: Level,
+    module: Module,
+    event: Event,
+    fields: Fields,
+    timestamp: u64,
+    local: Option<String>,
+) {
     if let Some(logger) = LOG.get() {
         if (level as u8) < logger.level.load(Relaxed) {
             return;
@@ -240,6 +274,7 @@ fn record(
             module,
             event,
             fields,
+            local,
         };
         if logger.queue.try_send(Work::Entry(entry)).is_err() {
             logger.dropped.fetch_add(1, Relaxed);
@@ -343,7 +378,7 @@ pub(super) fn diagnostic_snapshot(after: Option<u64>, limit: Option<usize>) -> O
         },
         dropped: logger.dropped.load(Relaxed),
         storage_error: logger.storage_error.load(Relaxed),
-        entries: recent.iter().skip(start).take(limit).copied().collect(),
+        entries: recent.iter().skip(start).take(limit).cloned().collect(),
     })
 }
 
@@ -390,6 +425,7 @@ pub(super) async fn diagnostic_export(
     app: AppHandle,
     run_id: Option<Uuid>,
     all: bool,
+    options: Option<storage::ExportOptions>,
 ) -> Result<String, &'static str> {
     let logger = LOG.get().ok_or("진단 로그를 사용할 수 없습니다.")?;
     let downloads = app
@@ -398,7 +434,7 @@ pub(super) async fn diagnostic_export(
         .map_err(|_| "다운로드 폴더를 찾을 수 없습니다.")?;
     tauri::async_runtime::spawn_blocking(move || {
         let finished = flush(logger, false);
-        let recent: Vec<_> = logger.recent.lock().unwrap().iter().copied().collect();
+        let recent: Vec<_> = logger.recent.lock().unwrap().iter().cloned().collect();
         let run_id = if all {
             None
         } else {
@@ -412,6 +448,7 @@ pub(super) async fn diagnostic_export(
             &recent,
             logger.dropped.load(Relaxed),
             logger.storage_error.load(Relaxed) || !finished,
+            options.unwrap_or_default(),
         )
         .map(|path| path.display().to_string())
         .map_err(|_| "진단 로그 파일을 내보낼 수 없습니다.")
@@ -550,8 +587,9 @@ mod tests {
             module: Module::App,
             event: Event::AppStarted,
             fields: Fields::default(),
+            local: None,
         };
-        assert!(logger.queue.try_send(Work::Entry(entry)).is_ok());
+        assert!(logger.queue.try_send(Work::Entry(entry.clone())).is_ok());
         assert!(matches!(
             logger.queue.try_send(Work::Entry(entry)),
             Err(TrySendError::Full(_))

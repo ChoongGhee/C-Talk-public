@@ -2,7 +2,7 @@
 
 작은 팀이 Windows에서 사용할 수 있는 메신저를 설계하고 구현한 프로젝트입니다. 서버 연결이 끊겨도 최근 대화를 읽을 수 있고, 창을 닫아 트레이로 내려도 메시지를 받습니다. 다시 연결되면 채팅방별로 놓친 변경을 가져옵니다.
 
-[**Windows 설치 및 Linux 서버 다운로드**](https://github.com/ChoongGhee/C-Talk-public/releases/latest) · [설치 및 빌드](docs/RUN.md) · [아키텍처](docs/ARCHITECTURE.md) · [설계와 알고리즘](docs/DESIGN.md)
+[**Windows 설치 및 Linux 서버 다운로드**](https://github.com/ChoongGhee/C-Talk-public/releases/latest) · [설치 및 빌드](docs/RUN.md) · [연결 및 로그 진단](docs/DIAGNOSTICS.md) · [아키텍처](docs/ARCHITECTURE.md) · [설계와 알고리즘](docs/DESIGN.md)
 
 ## 구현한 기능
 

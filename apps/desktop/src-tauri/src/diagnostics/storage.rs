@@ -58,7 +58,7 @@ impl Disk {
     }
 
     fn append(&mut self, entries: &[Entry]) -> io::Result<()> {
-        for &entry in entries {
+        for entry in entries.iter().cloned() {
             let mut line = serde_json::to_vec(&Row {
                 run: self.run,
                 entry,
@@ -261,25 +261,30 @@ pub(super) fn export(
     recent: &[Entry],
     dropped: u64,
     storage_error: bool,
+    options: ExportOptions,
 ) -> io::Result<PathBuf> {
     let mut file = tempfile::NamedTempFile::new_in(downloads)?;
     let mut output = BufWriter::new(file.as_file_mut());
-    json_line(
-        &mut output,
-        &serde_json::json!({
+    let header = serde_json::json!({
             "type": "ctalk_diagnostics",
             "format": 1,
             "exportedAt": timestamp(),
             "exportedWith": run,
             "platform": std::env::consts::OS,
             "osVersion": os_version(),
-        }),
-    )?;
+    });
+    match options.format {
+        ExportFormat::Jsonl => json_line(&mut output, &header)?,
+        ExportFormat::Txt => writeln!(output, "C:Talk diagnostics {header}")?,
+        ExportFormat::Csv => output.write_all(
+            b"timestamp_utc_ms,run_id,sequence,level,source,module,event,operation_id,request_id,details,local\r\n",
+        )?,
+    }
     let mut first = None;
     let mut last = None;
     let mut skipped = 0;
     let mut last_current = 0;
-    let mut write_row = |row: Row| -> io::Result<bool> {
+    let mut write_row = |mut row: Row| -> io::Result<bool> {
         if row.run.run_id == run.run_id {
             if row.entry.sequence <= last_current {
                 return Ok(true);
@@ -292,7 +297,13 @@ pub(super) fn export(
         if row.run.run_id != run.run_id && row.entry.event == Event::DroppedLogs {
             skipped += row.entry.fields.count.unwrap_or_default();
         }
-        json_line(&mut output, &row)?;
+        if !options.include_local {
+            row.entry.local = None;
+        }
+        match options.format {
+            ExportFormat::Jsonl => json_line(&mut output, &row)?,
+            format => write_text_row(&mut output, &row, format)?,
+        }
         Ok(true)
     };
     let mut invalid = 0;
@@ -302,24 +313,137 @@ pub(super) fn export(
         }
     }
     if id.is_none_or(|id| id == run.run_id) {
-        for &entry in recent {
+        for entry in recent.iter().cloned() {
             write_row(Row { run, entry })?;
         }
         skipped += dropped;
     }
-    json_line(
-        &mut output,
-        &serde_json::json!({
+    let summary = serde_json::json!({
             "type": "summary", "firstTimestamp": first, "lastTimestamp": last,
             "dropped": skipped, "unreadableRecords": invalid,
             "storageError": storage_error && id.is_none_or(|id| id == run.run_id),
-        }),
-    )?;
+    });
+    match options.format {
+        ExportFormat::Jsonl => json_line(&mut output, &summary)?,
+        ExportFormat::Txt => writeln!(output, "Summary {summary}")?,
+        ExportFormat::Csv => csv_row(
+            &mut output,
+            &[
+                "",
+                "",
+                "",
+                "",
+                "",
+                "LOG",
+                "summary",
+                "",
+                "",
+                &summary.to_string(),
+                "",
+            ],
+        )?,
+    }
     output.flush()?;
     drop(output);
-    let target = downloads.join(format!("ctalk-diagnostics-{}.jsonl", Uuid::new_v4()));
+    let extension = match options.format {
+        ExportFormat::Jsonl => "jsonl",
+        ExportFormat::Txt => "txt",
+        ExportFormat::Csv => "csv",
+    };
+    let target = downloads.join(format!(
+        "ctalk-diagnostics-{}.{}",
+        Uuid::new_v4(),
+        extension
+    ));
     file.persist_noclobber(&target)?;
     Ok(target)
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ExportFormat {
+    #[default]
+    Jsonl,
+    Txt,
+    Csv,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct ExportOptions {
+    format: ExportFormat,
+    include_local: bool,
+}
+
+fn write_text_row(output: &mut impl Write, row: &Row, format: ExportFormat) -> io::Result<()> {
+    let value = serde_json::to_value(&row.entry)?;
+    let get = |key| value[key].as_str().unwrap_or_default();
+    let data = serde_json::to_value(row.entry.fields)?;
+    let fields = data
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(_, v)| !v.is_null())
+        .map(|(k, v)| {
+            format!(
+                "{k}={}",
+                v.as_str().map_or_else(|| v.to_string(), str::to_owned)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let local = row.entry.local.as_deref().unwrap_or_default();
+    if matches!(format, ExportFormat::Csv) {
+        return csv_row(
+            output,
+            &[
+                &row.entry.timestamp.to_string(),
+                &row.run.run_id.to_string(),
+                &row.entry.sequence.to_string(),
+                get("level"),
+                get("source"),
+                get("module"),
+                get("event"),
+                data["operationId"].as_str().unwrap_or_default(),
+                data["requestId"].as_str().unwrap_or_default(),
+                &fields,
+                local,
+            ],
+        );
+    }
+    let utc = time::OffsetDateTime::from_unix_timestamp_nanos(
+        i128::from(row.entry.timestamp) * 1_000_000,
+    )
+    .ok()
+    .and_then(|time| {
+        time.format(&time::format_description::well_known::Rfc3339)
+            .ok()
+    })
+    .unwrap_or_else(|| row.entry.timestamp.to_string());
+    writeln!(
+        output,
+        "{utc} [{}] [CLIENT/{}] {} {fields} {local}",
+        get("level"),
+        get("module"),
+        get("event")
+    )
+}
+
+fn csv_row(output: &mut impl Write, fields: &[&str]) -> io::Result<()> {
+    for (index, field) in fields.iter().enumerate() {
+        if index > 0 {
+            output.write_all(b",")?;
+        }
+        let prefix = if field.trim_start().starts_with(['=', '+', '-', '@'])
+            || field.starts_with(['\t', '\r', '\n'])
+        {
+            "'"
+        } else {
+            ""
+        };
+        write!(output, "\"{prefix}{}\"", field.replace('"', "\"\""))?;
+    }
+    output.write_all(b"\r\n")
 }
 
 #[cfg(windows)]
@@ -355,6 +479,7 @@ mod tests {
             module: Module::App,
             event: Event::AppStarted,
             fields: Fields::default(),
+            local: None,
         }
     }
 
@@ -391,6 +516,7 @@ mod tests {
             &[event(2), event(3)],
             4,
             false,
+            ExportOptions::default(),
         )
         .unwrap();
         let output = fs::read_to_string(output).unwrap();

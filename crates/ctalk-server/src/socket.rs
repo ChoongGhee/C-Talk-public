@@ -1,5 +1,6 @@
 use crate::{
     auth::{self, Principal},
+    diagnostics::{run_id, ConnectionId},
     http::{bearer, error_body, ApiError, RequestId},
     messaging::{self, Delivery},
     rooms,
@@ -42,6 +43,9 @@ enum Close {
     Replaced,
     Resync,
     Shutdown,
+    HeartbeatTimeout,
+    PeerClosed,
+    Transport,
 }
 
 #[derive(Clone, Copy)]
@@ -290,9 +294,12 @@ impl Registry {
 pub async fn upgrade(
     State(state): State<auth::State>,
     Extension(RequestId(request_id)): Extension<RequestId>,
+    connection: Option<Extension<ConnectionId>>,
     headers: HeaderMap,
     ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
 ) -> Result<Response, ApiError> {
+    let connection_id = connection.map(|Extension(id)| id.0);
+    tracing::info!(event = "websocket_upgrade_received", run_id = %run_id(), %request_id, connection_id = connection_id.map(tracing::field::display), "WebSocket upgrade received");
     let digest = bearer(&headers)?;
     let read_updates = headers
         .get(READ_UPDATES_HEADER)
@@ -314,7 +321,16 @@ pub async fn upgrade(
         .max_frame_size(FRAME_LIMIT)
         .write_buffer_size(0)
         .max_write_buffer_size(FRAME_LIMIT * 2)
-        .on_upgrade(move |socket| connect(state, digest, socket, request_id, read_updates))
+        .on_upgrade(move |socket| {
+            connect(
+                state,
+                digest,
+                socket,
+                request_id,
+                connection_id,
+                read_updates,
+            )
+        })
         .into_response())
 }
 
@@ -323,9 +339,20 @@ async fn connect(
     digest: Vec<u8>,
     mut socket: WebSocket,
     request_id: Uuid,
+    connection_id: Option<Uuid>,
     read_updates: bool,
 ) {
     let started = Instant::now();
+    let run_id = run_id();
+    let connection_id = connection_id.map(tracing::field::display);
+    tracing::info!(event = "websocket_connected", %run_id, %request_id, connection_id, "WebSocket connected");
+    let log_end = |reason: Close, ready_sent| {
+        if reason == Close::HeartbeatTimeout {
+            tracing::warn!(event = "websocket_heartbeat_timeout", %run_id, %request_id, connection_id, "WebSocket heartbeat timed out");
+        }
+        tracing::info!(event = "websocket_disconnected", %run_id, %request_id, connection_id, ready_sent, ?reason,
+            elapsed_ms = started.elapsed().as_millis() as u64, "WebSocket disconnected");
+    };
     let connections = &state.connections;
     let generation = Uuid::new_v4();
     let (queue, mut outgoing) = mpsc::channel(QUEUE_FRAMES);
@@ -336,7 +363,7 @@ async fn connect(
             Ok(user) => user,
             Err(reason) => {
                 drop(_order);
-                tracing::info!(%request_id, ?reason, "WebSocket closed before ready");
+                log_end(reason, false);
                 close_socket(&mut socket, reason).await;
                 return;
             }
@@ -352,7 +379,7 @@ async fn connect(
                 read_updates,
             },
         ) else {
-            tracing::info!(%request_id, reason = ?Close::Shutdown, "WebSocket closed before ready");
+            log_end(Close::Shutdown, false);
             return;
         };
         if first {
@@ -371,7 +398,7 @@ async fn connect(
         reason
     } else if write_frame(&mut socket, &ready).await {
         ready_sent = true;
-        tracing::info!(%request_id, elapsed_ms = started.elapsed().as_millis() as u64, "WebSocket ready");
+        tracing::info!(event = "websocket_ready", %run_id, %request_id, connection_id, elapsed_ms = started.elapsed().as_millis() as u64, "WebSocket ready");
         run(
             &state,
             &digest,
@@ -383,7 +410,7 @@ async fn connect(
         )
         .await
     } else {
-        Close::Resync
+        Close::Transport
     };
     let reason = (*shutdown.borrow()).unwrap_or(reason);
     {
@@ -405,7 +432,7 @@ async fn connect(
         }
     }
     close_socket(&mut socket, reason).await;
-    tracing::info!(%request_id, ready_sent, ?reason, elapsed_ms = started.elapsed().as_millis() as u64, "WebSocket disconnected");
+    log_end(reason, ready_sent);
 }
 
 async fn principal(state: &auth::State, digest: &[u8]) -> Result<Principal, Close> {
@@ -445,13 +472,13 @@ async fn run(
             _ = sleep_until(expires) => match principal(state,digest).await {
                 Ok(user) => expires=lease_deadline(&user), Err(reason) => return reason,
             },
-            _ = pong_deadline(awaiting) => return Close::Resync,
+            _ = pong_deadline(awaiting) => return Close::HeartbeatTimeout,
             _ = pings.tick(), if awaiting.is_none() => {
                 match principal(state,digest).await {
                     Ok(user) => expires=lease_deadline(&user), Err(reason) => return reason,
                 }
                 let nonce = Uuid::new_v4();
-                if !write(socket,Message::Ping(nonce.as_bytes().to_vec().into())).await {return Close::Resync;}
+                if !write(socket,Message::Ping(nonce.as_bytes().to_vec().into())).await {return Close::Transport;}
                 awaiting=Some((nonce,Instant::now()+PONG_TIMEOUT));
             }
             Some(entry) = outgoing.recv() => {
@@ -480,7 +507,8 @@ async fn run(
                 Some(Ok(Message::Binary(_))) => {
                     if !write_frame(socket,&error_frame(None,Code::InvalidRequest)).await {return Close::Resync;}
                 }
-                _ => return Close::Shutdown,
+                Some(Ok(Message::Close(_))) | None => return Close::PeerClosed,
+                Some(Err(_)) => return Close::Transport,
             }
         }
     }
@@ -614,8 +642,10 @@ async fn close_socket(socket: &mut WebSocket, reason: Close) {
             )
         }
         Close::Replaced => (CONNECTION_REPLACED, "CONNECTION_REPLACED"),
-        Close::Resync => (RESYNC_REQUIRED, "RESYNC_REQUIRED"),
-        Close::Shutdown => (1001, "GOING_AWAY"),
+        Close::Resync | Close::HeartbeatTimeout | Close::Transport => {
+            (RESYNC_REQUIRED, "RESYNC_REQUIRED")
+        }
+        Close::Shutdown | Close::PeerClosed => (1001, "GOING_AWAY"),
     };
     write(
         socket,

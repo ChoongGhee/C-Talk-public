@@ -24,6 +24,11 @@
   padding: 3px 8px;
 }
 .diagnostic-controls input:not([type='checkbox']) { width: 115px; }
+.diagnostic-controls input[type='datetime-local'] { width: 158px; }
+.diagnostic-probe { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding-top: 9px; font-size: 12px; }
+.diagnostic-probe button { color: var(--accent); }
+.diagnostic-probe [data-result='FAIL'] b { color: #c12b3a; }
+.diagnostic-probe [data-result='SKIP'] { color: var(--muted); }
 .diagnostic-controls button:disabled { opacity: .5; }
 .diagnostic-list { border: 1px solid var(--line); border-radius: 6px; overflow: hidden; position: relative; min-height: 0; }
 .diagnostic-list .empty { position: absolute; padding: 14px; inset: 0 auto auto 0; }

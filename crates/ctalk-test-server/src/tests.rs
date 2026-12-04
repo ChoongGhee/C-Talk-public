@@ -929,6 +929,112 @@ async fn server_check_distinguishes_timeout_and_tcp_refusal() {
 }
 
 #[tokio::test]
+async fn network_probe_distinguishes_tcp_tls_and_http_phases() {
+    use ctalk_client::diagnostics::{Cause, Failure, ProbePhase};
+    let stalled = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("https://{}", stalled.local_addr().unwrap());
+    let api = ServerApiClient::new(&origin, None).unwrap();
+    let report = api.probe_network().await;
+    assert_eq!(report.steps.len(), 3);
+    assert_eq!(report.steps[2].phase, ProbePhase::Tls);
+    assert_eq!(report.steps[2].fields.failure, Some(Failure::Timeout));
+    assert!(report.steps[2].fields.request_id.is_none());
+    drop(stalled);
+    let report = api.probe_network().await;
+    assert_eq!(report.steps[1].phase, ProbePhase::Tcp);
+    assert_eq!(report.steps[1].fields.failure, Some(Failure::Connect));
+    assert!(matches!(
+        report.steps[1].fields.cause,
+        Some(Cause::ConnectionRefused)
+    ));
+    assert!(report.steps[1].fields.socket_error.is_some());
+    assert!(matches!(
+        ServerApiClient::new(&origin, Some(b"invalid pem")),
+        Err(ClientError::InvalidCertificate)
+    ));
+
+    let (server, api) = fixture(settings()).await;
+    let report = api.probe_network().await;
+    assert_eq!(report.steps.last().unwrap().phase, ProbePhase::Version);
+    assert!(report
+        .steps
+        .iter()
+        .all(|step| step.fields.failure.is_none()));
+    assert_eq!(report.steps[3].phase, ProbePhase::Http);
+    assert_eq!(
+        report.steps[3].fields.request_id,
+        report.steps[4].fields.request_id
+    );
+    assert!(report.steps[3].fields.request_id.is_some());
+    let untrusted = ServerApiClient::new(&server.url(), None)
+        .unwrap()
+        .probe_network()
+        .await;
+    assert_eq!(
+        untrusted.steps.last().unwrap().fields.failure,
+        Some(Failure::CaUntrusted)
+    );
+    let wrong_name = ServerApiClient::new(
+        &server.url().replace("127.0.0.1", "localhost"),
+        Some(server.certificate().as_bytes()),
+    )
+    .unwrap()
+    .probe_network()
+    .await;
+    assert_eq!(
+        wrong_name.steps.last().unwrap().fields.failure,
+        Some(Failure::TlsName)
+    );
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn network_probe_distinguishes_response_timeout_body_and_version() {
+    use ctalk_client::diagnostics::{Failure, ProbePhase};
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    let pem = identity.cert.pem();
+    for (body, delay, phase, failure) in [
+        ("not json", 0, ProbePhase::Parse, Failure::InvalidResponse),
+        (
+            r#"{"versions":[]}"#,
+            0,
+            ProbePhase::Version,
+            Failure::UnsupportedVersion,
+        ),
+        ("", 6000, ProbePhase::Http, Failure::Timeout),
+    ] {
+        let tls = RustlsConfig::from_pem(
+            pem.as_bytes().to_vec(),
+            identity.signing_key.serialize_pem().into_bytes(),
+        )
+        .await
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("https://{}", listener.local_addr().unwrap());
+        let api = ServerApiClient::new(&origin, Some(pem.as_bytes())).unwrap();
+        let handle = Handle::new();
+        let routes = Router::new().route(
+            DISCOVERY_PATH,
+            get(move || async move {
+                sleep(Duration::from_millis(delay)).await;
+                body
+            }),
+        );
+        let server = axum_server::from_tcp_rustls(listener, tls)
+            .unwrap()
+            .handle(handle.clone());
+        let task = tokio::spawn(server.serve(routes.into_make_service()));
+        let report = api.probe_network().await;
+        handle.shutdown();
+        task.await.unwrap().unwrap();
+        let step = report.steps.last().unwrap();
+        assert_eq!(step.phase, phase);
+        assert_eq!(step.fields.failure, Some(failure));
+    }
+}
+
+#[tokio::test]
 async fn login_reports_http_error_after_slow_authentication() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
