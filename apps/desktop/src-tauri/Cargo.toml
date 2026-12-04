@@ -1,6 +1,6 @@
 [package]
 name = "ctalk-desktop"
-version.workspace = true
+version = "0.2.3"
 edition.workspace = true
 
 [[bin]]
@@ -26,6 +26,7 @@ time.workspace = true
 tauri-plugin-notification = "2"
 
 [target.'cfg(windows)'.dependencies]
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["rustls-tls", "system-proxy"] }
 tauri-plugin-single-instance = "2.5.5"
 tauri-winrt-notification = "0.8"
 tokio = { version = "1", features = ["sync"] }

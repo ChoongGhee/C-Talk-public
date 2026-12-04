@@ -7,6 +7,7 @@ import { updateNativeSession } from './messenger/nativeChat'
 import { useChat } from './messenger/store'
 import { observeFrontend, trace } from './diagnostics'
 import { DiagnosticsButton } from './ui'
+import { AppUpdate } from './AppUpdate'
 import logo from '../src-tauri/icons/icon.png'
 import './style.css'
 
@@ -94,6 +95,7 @@ function App() {
           </button>
         ))}
         <div className="rail-bottom">
+          <AppUpdate />
           <button
             className="icon theme"
             aria-label={dark ? '라이트 테마' : '다크 테마'}

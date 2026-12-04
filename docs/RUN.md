@@ -11,9 +11,15 @@
 
 Windows 10/11 x64와 WebView2 Runtime이 필요합니다. 설치 프로그램은 Runtime이 없을 때 인터넷으로 내려받습니다.
 
+### 앱 업데이트
+
+자동 확인 기능은 v0.2.3부터 시작합니다. v0.2.2 이하를 사용 중이라면 서명된 v0.2.3 Windows 설치 파일을 한 번 실행합니다. 기존 서버 설정, 공개 CA와 로컬 캐시는 기존 위치에서 이어서 사용합니다.
+
+C:Talk은 시작할 때와 실행 중 4시간마다 GitHub Releases에서 정식 Windows 버전을 확인합니다. 새 버전이 있으면 왼쪽 메뉴에 **업데이트**가 표시됩니다. **업데이트 설치**를 누르면 설치 파일의 서명과 버전을 검증하고 앱을 다시 엽니다. GitHub HTTPS에 접근할 수 없는 PC는 설치 파일을 전달받아 업데이트할 수 있습니다.
+
 ## Linux 서버
 
-최신 릴리스의 `ctalk-server-<버전>-linux-x86_64.tar.gz`를 풀고 [Linux 배포 문서](../deploy/linux/README.md)에 따라 설치합니다. 이미 통신 계약 v1을 사용하는 서버가 있다면 Windows 앱에서 기존 서버 주소를 사용할 수 있습니다.
+[릴리스 목록](https://github.com/ChoongGhee/C-Talk-public/releases)에서 Linux 배포 파일이 있는 버전의 `ctalk-server-<버전>-linux-x86_64.tar.gz`를 풀고 [Linux 배포 문서](../deploy/linux/README.md)에 따라 설치합니다. 클라이언트 업데이트에서 서버 프로토콜이 유지되면 기존 서버를 계속 사용합니다.
 
 ## 소스에서 빌드
 
@@ -32,3 +38,10 @@ cargo build --locked --release -p ctalk-server
 ```
 
 서버 주소, TLS와 첫 계정 설정은 [Linux 배포 문서](../deploy/linux/README.md)를 따릅니다.
+
+### 공개 Windows 릴리스
+
+1. `apps/desktop/src-tauri/tauri.conf.json`, `apps/desktop/src-tauri/Cargo.toml`, `apps/desktop/package.json`의 클라이언트 버전을 맞춥니다. Cargo 버전 변경 후 `cargo check -p ctalk-desktop`으로 lockfile을 갱신합니다.
+2. 릴리스 호스트에서 `TAURI_SIGNING_PRIVATE_KEY`에 전용 업데이트 서명키 파일 경로를 설정합니다. Windows의 기본 경로는 `%LOCALAPPDATA%\CTalkReleaseSigning\ctalk-public.key`입니다. 암호가 있는 키는 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`도 설정합니다. 서명키는 보호된 저장소에 백업하고 저장소와 릴리스에는 공개키만 포함합니다.
+3. `powershell -NoProfile -File scripts/build-windows-release.ps1 -SignedUpdate`를 실행합니다. `outputs/v<버전>-public/`에 설치 파일, `.sig`, `latest.json`이 생성됩니다.
+4. 빌드한 커밋에 `v<버전>` 태그를 붙이고, GitHub Release 초안에 세 파일을 올립니다. 파일명과 태그가 `latest.json`과 일치하는지 확인하고 정식 릴리스로 게시합니다. 업데이트는 최신 정식 릴리스에서 이 매니페스트를 읽으므로, 정식 Windows 배포에는 항상 세 파일을 함께 게시합니다.

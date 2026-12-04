@@ -216,6 +216,13 @@ fn flush(logger: &Logger, stop: bool) -> bool {
     }
 }
 
+#[cfg(windows)]
+pub(super) fn flush_before_update() {
+    if let Some(logger) = LOG.get() {
+        flush(logger, false);
+    }
+}
+
 pub(super) fn shutdown() {
     if let Some(logger) = LOG.get() {
         diag::note(Level::Info, Module::App, Event::AppExiting);

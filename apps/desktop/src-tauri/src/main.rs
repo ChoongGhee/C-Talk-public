@@ -29,6 +29,8 @@ use tauri_plugin_notification::NotificationExt;
 use uuid::Uuid;
 
 mod connection;
+#[cfg(windows)]
+mod updater;
 mod diagnostics;
 mod preferences;
 #[cfg(windows)]
@@ -982,6 +984,10 @@ fn main() {
             }
         }))
     };
+    #[cfg(windows)]
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updater::PendingUpdate::default());
     builder
         .plugin(tauri_plugin_notification::init())
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -1141,6 +1147,10 @@ fn main() {
             diagnostics::diagnostic_export,
             connection::diagnostic_network,
             diagnostics::open_diagnostics,
+            #[cfg(windows)]
+            updater::check_client_update,
+            #[cfg(windows)]
+            updater::install_client_update,
             check_server,
             login,
             change_initial_password,
