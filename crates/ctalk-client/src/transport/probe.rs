@@ -1,4 +1,6 @@
-use super::{cause_fields, error_chain, request_id_header, tls_failure, ServerApiClient};
+use super::{
+    cause_fields, error_chain, request_id_header, tls_failure, ServerApiClient, HTTP_TIMEOUT,
+};
 use crate::diagnostics::{self as diag, Event, Failure, Fields, Level, Module, ProbePhase};
 use ctalk_protocol::{Discovery, DIAGNOSTIC_HEADER, DISCOVERY_PATH, REQUEST_ID_HEADER, VERSION};
 use http_body_util::{BodyExt, Empty, Limited};
@@ -11,7 +13,7 @@ use std::{
     io,
     net::{IpAddr, SocketAddr},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Instant,
 };
 use tokio::{
     net::{lookup_host, TcpStream},
@@ -19,8 +21,6 @@ use tokio::{
 };
 use tokio_rustls::{client::TlsStream, TlsConnector};
 use uuid::Uuid;
-
-const LIMIT: Duration = Duration::from_secs(5);
 
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,11 +69,11 @@ impl ProbeReport {
             probe_phase: Some(phase),
             request_id,
             route: request_id.map(|_| diag::Route::Discovery),
-            timeout_ms: Some(LIMIT.as_millis() as u64),
+            timeout_ms: Some(HTTP_TIMEOUT.as_millis() as u64),
             ..Fields::default()
         };
         diag::emit(Level::Info, module, Event::ProbeStageStarted, fields);
-        let result = timeout(LIMIT, work)
+        let result = timeout(HTTP_TIMEOUT, work)
             .await
             .unwrap_or_else(|_| Err(failed(Failure::Timeout)));
         let error = result.as_ref().err().copied().unwrap_or_default();

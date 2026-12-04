@@ -29,7 +29,7 @@ use uuid::Uuid;
 
 mod probe;
 pub use probe::{ProbeReport, ProbeStep};
-const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -399,10 +399,7 @@ impl ServerApiClient {
     pub async fn login(&self, input: &LoginRequest) -> Result<LoginResponse, ClientError> {
         self.check_server().await?;
         login_json(
-            self.http
-                .post(self.url(LOGIN_PATH))
-                .json(input)
-                .timeout(Duration::from_secs(10)),
+            self.http.post(self.url(LOGIN_PATH)).json(input),
             LoginStage::Authentication,
         )
         .await
@@ -455,11 +452,7 @@ impl ServerApiClient {
         &self,
         input: &InitialPasswordChange,
     ) -> Result<(), ClientError> {
-        let request = self
-            .http
-            .post(self.url(INITIAL_PASSWORD_PATH))
-            .json(input)
-            .timeout(Duration::from_secs(10));
+        let request = self.http.post(self.url(INITIAL_PASSWORD_PATH)).json(input);
         let stage = LoginStage::PasswordChange;
         if login_response(request, stage).await?.status() != StatusCode::NO_CONTENT {
             return Err(stage.failed(LoginFailure::InvalidResponse));

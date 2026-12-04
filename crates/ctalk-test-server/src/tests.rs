@@ -938,6 +938,8 @@ async fn network_probe_distinguishes_tcp_tls_and_http_phases() {
     assert_eq!(report.steps.len(), 3);
     assert_eq!(report.steps[2].phase, ProbePhase::Tls);
     assert_eq!(report.steps[2].fields.failure, Some(Failure::Timeout));
+    assert_eq!(report.steps[2].fields.timeout_ms, Some(30_000));
+    assert!(report.steps[2].duration_ms >= 30_000);
     assert!(report.steps[2].fields.request_id.is_none());
     drop(stalled);
     let report = api.probe_network().await;
@@ -995,14 +997,20 @@ async fn network_probe_distinguishes_response_timeout_body_and_version() {
     let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
     let pem = identity.cert.pem();
     for (body, delay, phase, failure) in [
-        ("not json", 0, ProbePhase::Parse, Failure::InvalidResponse),
+        (
+            "not json",
+            0,
+            ProbePhase::Parse,
+            Some(Failure::InvalidResponse),
+        ),
         (
             r#"{"versions":[]}"#,
             0,
             ProbePhase::Version,
-            Failure::UnsupportedVersion,
+            Some(Failure::UnsupportedVersion),
         ),
-        ("", 6000, ProbePhase::Http, Failure::Timeout),
+        (r#"{"versions":[1]}"#, 6000, ProbePhase::Version, None),
+        ("", 31_000, ProbePhase::Http, Some(Failure::Timeout)),
     ] {
         let tls = RustlsConfig::from_pem(
             pem.as_bytes().to_vec(),
@@ -1030,12 +1038,13 @@ async fn network_probe_distinguishes_response_timeout_body_and_version() {
         task.await.unwrap().unwrap();
         let step = report.steps.last().unwrap();
         assert_eq!(step.phase, phase);
-        assert_eq!(step.fields.failure, Some(failure));
+        assert_eq!(step.fields.failure, failure);
+        assert_eq!(step.fields.timeout_ms, Some(30_000));
     }
 }
 
 #[tokio::test]
-async fn login_reports_http_error_after_slow_authentication() {
+async fn login_reaches_slow_discovery_and_authentication_responses() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
     let pem = identity.cert.pem();
@@ -1055,6 +1064,7 @@ async fn login_reports_http_error_after_slow_authentication() {
         .route(
             DISCOVERY_PATH,
             get(|| async {
+                sleep(Duration::from_secs(6)).await;
                 Json(Discovery {
                     versions: vec![VERSION],
                 })
@@ -1063,7 +1073,7 @@ async fn login_reports_http_error_after_slow_authentication() {
         .route(
             LOGIN_PATH,
             post(|| async {
-                sleep(Duration::from_millis(5200)).await;
+                sleep(Duration::from_secs(11)).await;
                 StatusCode::SERVICE_UNAVAILABLE
             }),
         );
