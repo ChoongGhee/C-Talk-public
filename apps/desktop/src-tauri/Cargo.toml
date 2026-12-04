@@ -14,7 +14,6 @@ multi-client-test = []
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-base64 = "0.22"
 tauri = { version = "2", features = ["tray-icon"] }
 messenger-core.workspace = true
 ctalk-client.workspace = true

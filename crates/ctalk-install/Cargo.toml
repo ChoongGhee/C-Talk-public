@@ -1,0 +1,11 @@
+[package]
+name = "ctalk-install"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ctalk-client.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+tokio.workspace = true
+url = "2"

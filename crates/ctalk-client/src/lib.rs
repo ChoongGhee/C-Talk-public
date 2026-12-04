@@ -1,5 +1,7 @@
 //! C:Talk session runtime. Its lifetime is independent of the desktop window.
 pub mod diagnostics;
+mod server_settings;
+pub use server_settings::ServerSettings;
 mod storage;
 mod sync;
 mod transport;

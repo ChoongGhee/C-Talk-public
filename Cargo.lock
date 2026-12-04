@@ -865,6 +865,7 @@ dependencies = [
 name = "ctalk-client"
 version = "0.2.5"
 dependencies = [
+ "base64 0.22.1",
  "ctalk-protocol",
  "fastrand",
  "futures-util",
@@ -892,7 +893,6 @@ dependencies = [
 name = "ctalk-desktop"
 version = "0.2.5"
 dependencies = [
- "base64 0.22.1",
  "ctalk-client",
  "ctalk-protocol",
  "messenger-core",
@@ -910,6 +910,17 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "winreg",
+]
+
+[[package]]
+name = "ctalk-install"
+version = "0.2.5"
+dependencies = [
+ "ctalk-client",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "url",
 ]
 
 [[package]]

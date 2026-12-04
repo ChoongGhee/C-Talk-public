@@ -8,8 +8,6 @@ import { useChat } from './messenger/store'
 import { observeFrontend, trace } from './diagnostics'
 import { DiagnosticsButton } from './ui'
 import { AppUpdate } from './AppUpdate'
-import { ServerSetup } from './messenger/ServerSetup'
-import { invoke } from '@tauri-apps/api/core'
 import logo from '../src-tauri/icons/icon.png'
 import './style.css'
 
@@ -129,10 +127,4 @@ class AppBoundary extends Component<{ children: ReactNode }, { failed: boolean }
 }
 
 observeFrontend()
-const installerSetup = (window as Window & { __ctalkInstallerSetup?: boolean }).__ctalkInstallerSetup
-createRoot(document.getElementById('root')!).render(<AppBoundary>{installerSetup
-  ? <div className="shell"><main className="connection-screen"><section className="connection-panel">
-      <h1>서버 설정</h1><ServerSetup close={() => void invoke('skip_installer_setup')} />
-    </section></main></div>
-  : <App />}
-</AppBoundary>)
+createRoot(document.getElementById('root')!).render(<AppBoundary><App /></AppBoundary>)
