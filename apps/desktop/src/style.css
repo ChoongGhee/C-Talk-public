@@ -122,6 +122,10 @@ button svg {
   padding: 24px;
   overflow: auto;
 }
+.server-setup, .certificate-review { display: grid; gap: 10px; }
+.server-setup label { display: grid; gap: 4px; }
+.server-setup input { width: 100%; padding: 6px; border: 1px solid var(--line2); border-radius: 5px; background: var(--bg); }
+.certificate-review code { display: block; overflow-wrap: anywhere; }
 .connection-panel {
   width: min(100%, 420px);
   padding: 24px;

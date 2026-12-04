@@ -12,11 +12,17 @@ sudo sh deploy/linux/create-user.sh initial-admin 'C:Talk 관리자' ADMIN
 sudo sh deploy/linux/manage.sh status
 ```
 
-DNS로 접속할 환경은 `--host` 뒤에 실제 DNS 이름과 bind IPv4를 지정한다. 신규 DNS 설치에서 bind IPv4를 생략하면 루프백을 사용한다.
+신규 자동 설치는 HTTPS 443 포트를 사용한다. 충돌 시 `--host 192.0.2.10 --port 18443`처럼 지정한다. DNS 이름과 실제 bind IPv4를 함께 지정하면 새 인증서 SAN에 두 값을 넣는다. 신규 DNS 설치에서 bind IPv4를 생략하면 루프백을 사용한다.
 
 자동 설치는 PostgreSQL 접속, TLS, systemd 서비스와 HTTPS 준비 상태를 확인한다. 서비스가 시작될 때 SQLx가 마이그레이션을 적용한다.
 
-사내 CA를 사용하려면 그 CA가 서명한 서버 인증서와 개인키를 먼저 배치한다. 신뢰할 공개 CA는 `/etc/ctalk/tls/server-ca.pem`에 두거나 시스템 신뢰 체계를 사용한다. 기존 인증서가 없는 새 설치는 Private CA와 지정 주소를 SAN에 넣은 서버 인증서를 생성한다. Windows 배포에는 공개 `server-ca.pem`만 전달한다. `server-key.pem`과 `tls/private/ca-key.pem`은 서버에 보관한다.
+사내 CA를 사용하려면 그 CA가 서명한 서버 인증서와 개인키를 먼저 배치한다. 신뢰할 공개 CA는 `/etc/ctalk/tls/server-ca.pem`에 두거나 Linux 시스템 신뢰 체계를 사용한다. 기존 인증서가 없는 새 설치는 Private CA와 지정 주소를 SAN에 넣은 서버 인증서를 생성한다. `server-key.pem`과 `tls/private/ca-key.pem`은 서버에 보관한다.
+
+설치와 갱신 완료 시 서버 인증서 지문을 표시한다. Windows 설치에서는 TLS 연결에서 이 인증서를 받아 비교하므로 운영자는 파일 대신 지문을 승인된 별도 채널로 전달한다. 기본 설치 경로의 인증서 지문은 다음과 같이 다시 확인할 수 있다.
+
+```sh
+sudo openssl x509 -in /etc/ctalk/tls/server-cert.pem -noout -sha256 -fingerprint
+```
 
 ## 기존 서버 업그레이드
 
@@ -96,7 +102,7 @@ sudo -u postgres psql -d postgres -v ON_ERROR_STOP=1 -c 'REVOKE CONNECT ON DATAB
 - `CTALK_BIND`에는 승인된 서버 인터페이스 IP와 서비스 포트를 지정한다. 예제는 로컬 확인용 루프백 값이다. 승인된 클린룸 PC에서 이 서비스 포트에 접근할 수 있도록 대상 호스트의 방화벽 정책을 적용한다.
 - `CTALK_SESSION_MAX_SECONDS`는 새 로그인 세션의 최대 수명을 초 단위로 정한다. 생략 시 43,200초(12시간)이며 300~604,800초 범위에서 설정할 수 있다. 실행 중인 클라이언트는 5분 갱신 창 안에서 같은 세션을 연장한다. 이미 발급된 세션은 발급 당시의 상한을 따른다.
 - 서버 인증서와 중간 인증서 체인을 `CTALK_TLS_CERT` 위치에, 서버 키를 `CTALK_TLS_KEY` 위치에 둔다. 두 파일을 `root:ctalk`, 권한 `0640`으로 설치한다. 인증서 SAN에는 클라이언트가 접속하는 IP 또는 DNS 이름이 있어야 한다.
-- Windows에 CA를 신뢰하도록 구성하거나, [클라이언트 예제](../../client-config.example.json)를 `%APPDATA%\org.ctalk\server.json`으로 복사해 `serverUrl`과 `caCertificate`를 지정한다. 주소를 바꾼 뒤 트레이에서 종료하고 다시 실행하면 반영된다.
+- Windows의 **서버 설정**에서 IP와 포트를 입력하고 지문을 확인한다. 기존 수동 CA 설정은 계속 사용할 수 있다. 새 버전 설치 시 기존 포트와 인증서는 유지되며 `renew-cert`로 서버 인증서를 교체한 경우에는 클라이언트에서도 새 지문을 다시 승인한다.
 
 ## 시작, 상태 확인 및 업데이트
 

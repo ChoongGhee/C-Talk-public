@@ -105,7 +105,8 @@ case "${1:-}" in
             fail 'Update cancelled because the backup failed.'
         fi
         if [ "$repair" = yes ]; then
-            prepare_tls "$name" replace
+            bind=$(setting CTALK_BIND)
+            prepare_tls "$name" replace "${bind%:*}"
             printf 'Private CA replaced. Redistribute the public CA to clients: %s\n' "$tls/server-ca.pem"
         fi
         if ! sh "$deploy_dir/install.sh" "$binary" --host "$name"; then
@@ -119,9 +120,11 @@ case "${1:-}" in
         [ -f "$tls/private/ca-key.pem" ] ||
             fail 'Ask the existing CA to issue a new certificate and install the approved leaf and key.'
         backup
-        prepare_tls "$name" renew
+        bind=$(setting CTALK_BIND)
+        prepare_tls "$name" renew "${bind%:*}"
         systemctl restart "$service"
         readiness || fail 'Renewal readiness failed. Restore the TLS pair from the backup before restarting.'
+        openssl x509 -in "$(setting CTALK_TLS_CERT)" -noout -sha256 -fingerprint
         ;;
     *) fail 'Usage: sudo sh deploy/linux/manage.sh {status|start|stop|restart|logs|export-logs|backup|update|renew-cert}' ;;
 esac

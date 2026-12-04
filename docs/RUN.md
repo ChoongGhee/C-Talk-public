@@ -5,9 +5,11 @@
 ## Windows 클라이언트
 
 1. [최신 릴리스](https://github.com/ChoongGhee/C-Talk-public/releases/latest)에서 `CTalk-Setup-<버전>-x64.exe`를 내려받아 설치합니다.
-2. [설정 예제](../client-config.example.json)를 `%APPDATA%\org.ctalk\server.json`에 저장하고 `serverUrl`을 사용할 서버의 HTTPS 주소로 변경합니다. 이전 공개판에서 옮길 때는 기존 설정 폴더의 `server.json`과 공개 CA 파일을 새 폴더에 복사합니다.
-3. 서버가 사설 CA를 사용하면 공개 CA 파일을 `server.json`과 같은 폴더에 복사하고 파일명을 `caCertificate`에 지정합니다.
-4. C:Talk을 실행해 서버에서 발급받은 계정으로 로그인합니다. 설정을 변경했다면 트레이에서 종료한 후 다시 실행합니다.
+2. 설치 중 **서버 설정**에 서버의 내부망 IP와 포트를 입력합니다. 새 Linux 설치의 기본 포트는 443입니다. 기존 서버가 다른 포트를 사용하면 그 값을 입력합니다.
+3. **인증서 확인** 후 화면의 서버 주소와 SHA-256 지문을 관리자에게 받은 값과 비교합니다. 일치하면 **예, 신뢰합니다**를 누릅니다. 승인한 인증서는 C:Talk 사용자 프로필에 저장됩니다.
+4. C:Talk에서 서버 계정으로 로그인합니다. 서버가 아직 준비되지 않았다면 **나중에 설정**을 선택하고 첫 실행이나 로그인 화면의 **서버 설정**에서 이어서 진행합니다.
+
+REST와 WebSocket은 저장된 서버 인증서를 검사합니다. 서버 주소를 변경하거나 인증서를 갱신한 경우 로그인 화면의 **서버 설정**에서 지문을 다시 확인합니다. 기존 `%APPDATA%\org.ctalk\server.json`과 수동 CA 설정을 사용하는 PC는 이전 설정을 이어서 사용할 수 있습니다.
 
 Windows 10/11 x64와 WebView2 Runtime이 필요합니다. 설치 프로그램은 Runtime이 없을 때 인터넷으로 내려받습니다.
 

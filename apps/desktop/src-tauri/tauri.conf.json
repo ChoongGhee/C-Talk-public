@@ -1,7 +1,7 @@
 {
   "productName": "CTalk",
   "mainBinaryName": "CTalk",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "identifier": "org.ctalk",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -40,6 +40,7 @@
         "type": "downloadBootstrapper"
       },
       "nsis": {
+        "installerHooks": "nsis/server-setup.nsh",
         "installMode": "currentUser",
         "languages": [
           "Korean",

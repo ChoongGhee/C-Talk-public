@@ -79,8 +79,19 @@ validate_host() {
     case "$1" in
         ''|.*|*..*|*.|*[!A-Za-z0-9.-]*) fail 'Use a DNS name or IPv4 address.' ;;
         *[!0-9.]*) check_san=-verify_hostname; san=DNS ;;
-        *) check_san=-verify_ip; san=IP ;;
+        *) validate_ipv4 "$1"; check_san=-verify_ip; san=IP ;;
     esac
+}
+
+validate_ipv4() {
+    case "$1" in ''|*[!0-9.]*) fail 'Provide a valid IPv4 address.' ;; esac
+    printf '%s\n' "$1" | awk -F. 'NF != 4 { exit 1 } { for (i=1;i<=4;i++) if ($i !~ /^(0|[1-9][0-9]?[0-9]?)$/ || $i > 255) exit 1 }' ||
+        fail 'Provide a valid IPv4 address.'
+}
+
+validate_port() {
+    case "$1" in ''|*[!0-9]*) fail 'Use a port from 1 to 65535.' ;; esac
+    [ "${#1}" -le 5 ] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ] || fail 'Use a port from 1 to 65535.'
 }
 
 verify_certificate() (
@@ -109,6 +120,7 @@ verify_certificate() (
 prepare_tls() (
     name=$1
     mode=$2
+    address=${3:-}
     validate_host "$name"
     leaf=$(setting CTALK_TLS_CERT)
     key=$(setting CTALK_TLS_KEY)
@@ -153,7 +165,12 @@ EOF
     fi
     openssl x509 -in "$signing_ca" -checkend 31536000 -noout >/dev/null ||
         fail 'The CA must remain valid for at least one year before signing a new leaf.'
-    printf 'subjectAltName=%s:%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n' "$san" "$name" > "$tmp/ext"
+    extra_san=
+    if [ -n "$address" ] && [ "$address" != "$name" ] && [ "$address" != 0.0.0.0 ]; then
+        validate_ipv4 "$address"
+        extra_san=",IP:$address"
+    fi
+    printf 'subjectAltName=%s:%s%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n' "$san" "$name" "$extra_san" > "$tmp/ext"
     openssl req -new -newkey rsa:3072 -nodes -subj "/CN=$name" -keyout "$tmp/key" -out "$tmp/csr" 2>/dev/null
     openssl x509 -req -in "$tmp/csr" -CA "$signing_ca" -CAkey "$signing_key" \
         -set_serial "0x$(openssl rand -hex 16)" -days 365 -sha256 -extfile "$tmp/ext" -out "$tmp/leaf"

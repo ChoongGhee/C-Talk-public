@@ -541,6 +541,7 @@ pub(super) async fn ipc<T>(
                     "ca_untrusted" => Failure::CaUntrusted,
                     "tls_name" => Failure::TlsName,
                     "tls_time" => Failure::TlsTime,
+                    "tls_changed" => Failure::TlsChanged,
                     "tls" => Failure::Tls,
                     "storage" => Failure::Storage,
                     "configuration" => Failure::Configuration,

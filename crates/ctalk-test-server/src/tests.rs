@@ -907,6 +907,56 @@ async fn revalidates_lease_and_socket_on_resume_without_another_login() {
 }
 
 #[tokio::test]
+async fn tofu_pin_allows_private_certificates_and_blocks_replacements_before_login() {
+    let (server, _) = fixture(settings()).await;
+    let (replacement, _) = fixture(settings()).await;
+    let url = server.url();
+    let der = ctalk_client::inspect_certificate(&url).await.unwrap();
+    assert_eq!(ctalk_client::certificate_fingerprint(&der).len(), 95);
+    assert!(server.state.records.lock().unwrap().is_empty());
+
+    let other = ctalk_client::inspect_certificate(&replacement.url())
+        .await
+        .unwrap();
+    let wrong_pin = ServerApiClient::new_pinned(&url, &other).unwrap();
+    let input = LoginRequest {
+        login: "alice".into(),
+        password: "ctalk-test".into(),
+        client_instance_id: Uuid::new_v4(),
+    };
+    assert!(matches!(
+        wrong_pin.login(&input).await,
+        Err(ClientError::Login {
+            stage: LoginStage::Discovery,
+            failure: LoginFailure::TlsChanged,
+        })
+    ));
+    assert!(server.state.records.lock().unwrap().is_empty());
+    assert!(matches!(
+        ctalk_client::inspect_certificate(&url.replace("127.0.0.1", "localhost")).await,
+        Err(ClientError::Login {
+            failure: LoginFailure::TlsName,
+            ..
+        })
+    ));
+
+    let pinned = ServerApiClient::new_pinned(&url, &der).unwrap();
+    let manager = manager(pinned);
+    manager.sign_in(input.login, input.password).await.unwrap();
+    expect_phase(&mut manager.subscribe(), Phase::Ready).await;
+    let address = server.addr;
+    server.shutdown().await.unwrap();
+    let rotated = TestServer::start(address, settings()).await.unwrap();
+    manager.revalidate_after_resume();
+    let blocked = expect_phase(&mut manager.subscribe(), Phase::Blocked).await;
+    assert!(blocked.certificate_changed);
+    assert!(rotated.state.records.lock().unwrap().is_empty());
+    manager.logout().await.unwrap();
+    replacement.shutdown().await.unwrap();
+    rotated.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn server_check_distinguishes_timeout_and_tcp_refusal() {
     let stalled = TcpListener::bind("127.0.0.1:0").unwrap();
     let api =

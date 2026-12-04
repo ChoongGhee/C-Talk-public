@@ -16,6 +16,7 @@ const failures: Record<string, string> = {
   connection_reset: '연결이 재설정됨', network_unreachable: '네트워크에 도달할 수 없음',
   host_unreachable: '서버에 도달할 수 없음', ca_untrusted: '인증서 발급 CA를 신뢰할 수 없음',
   tls_name: '인증서 SAN과 접속 주소 불일치', tls_time: '인증서 유효 기간 오류',
+  tls_changed: '서버 인증서 변경 · 서버 설정에서 재확인',
   tls_negotiation: 'TLS 프로토콜 협상 실패', invalid_response: '응답 형식 오류',
   file_missing: '파일 없음', file_read: '파일 읽기 실패', invalid_configuration: '잘못된 서버 설정',
   invalid_certificate: 'CA 인증서 파싱 실패', unsupported_version: '프로토콜 버전 불일치',

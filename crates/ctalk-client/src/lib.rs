@@ -6,7 +6,10 @@ mod transport;
 pub use transport::{ProbeReport, ProbeStep};
 
 pub use storage::{Delivery, Pending};
-pub use transport::{ClientError, LoginFailure, LoginStage, ServerApiClient};
+pub use transport::{
+    certificate_fingerprint, inspect_certificate, ClientError, LoginFailure, LoginStage,
+    ServerApiClient,
+};
 
 use ctalk_protocol::{
     Command, CommandBody, CommandLookup, CommandReceipt, DirectorySnapshot, ErrorCode, Lease,
@@ -49,6 +52,7 @@ pub struct Snapshot {
     pub user: Option<UserView>,
     pub rooms: Option<Rooms>,
     pub reason: Option<ErrorCode>,
+    pub certificate_changed: bool,
     pub cache_revision: u32,
     pub directory_revision: u32,
     pub online_user_ids: std::collections::BTreeSet<Uuid>,
@@ -80,6 +84,7 @@ impl Snapshot {
             user: None,
             rooms: None,
             reason: None,
+            certificate_changed: false,
             cache_revision: 0,
             directory_revision: 0,
             online_user_ids: Default::default(),
@@ -698,6 +703,7 @@ impl SessionManager {
             user: Some(session.user.clone()),
             rooms: None,
             reason: None,
+            certificate_changed: false,
             cache_revision: 0,
             directory_revision: 0,
             online_user_ids: Default::default(),
@@ -731,7 +737,7 @@ impl SessionManager {
                         ErrorCode::AuthRequired | ErrorCode::SessionExpired | ErrorCode::SessionRevoked => Phase::Ended,
                         _ => Phase::Blocked,
                     };
-                    if phase == Phase::Blocked && reason != ErrorCode::SessionActive {
+                    if phase == Phase::Blocked && reason != ErrorCode::SessionActive && !state.borrow().certificate_changed {
                         let _ = api.logout(token).await;
                     }
                     (phase, Some(reason), Ok(()))
@@ -743,9 +749,11 @@ impl SessionManager {
                 .write(cache.epoch(), storage::Change::MarkUnknown)
                 .await;
             let _ = cache.shutdown().await;
+            let certificate_changed = state.borrow().certificate_changed;
             state.send_replace(Snapshot {
                 phase,
                 reason,
+                certificate_changed,
                 ..Snapshot::signed_out()
             });
             result
@@ -911,17 +919,32 @@ async fn maintain_socket(
         let resumed = stopped.is_none();
         outgoing.write().unwrap().take();
         if let Some((error, failure)) = stopped {
+            let certificate_changed = matches!(
+                error,
+                ClientError::Login {
+                    failure: LoginFailure::TlsChanged,
+                    ..
+                }
+            );
             diag::emit(
                 Level::Warn,
                 Module::Ws,
                 Event::SocketLost,
                 Fields {
                     error_code: Some(error.code()),
-                    failure,
+                    failure: if certificate_changed {
+                        Some(diag::Failure::TlsChanged)
+                    } else {
+                        failure
+                    },
                     duration_ms: diag::elapsed(started),
                     ..fields
                 },
             );
+            if certificate_changed {
+                state.send_modify(|view| view.certificate_changed = true);
+                return error.code();
+            }
             if !error.recoverable() {
                 return error.code();
             }

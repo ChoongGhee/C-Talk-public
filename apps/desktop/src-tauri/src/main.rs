@@ -306,6 +306,10 @@ impl From<ClientError> for IpcError {
                     "tls_time",
                     "인증서 유효 기간 또는 PC의 날짜와 시간을 확인하세요.",
                 ),
+                LoginFailure::TlsChanged => (
+                    "tls_changed",
+                    "서버 인증서가 바뀌었습니다. 서버 설정에서 관리자에게 확인한 지문을 다시 승인하세요.",
+                ),
                 LoginFailure::Tls => (
                     "tls",
                     "보안 연결을 맺지 못했습니다. 서버의 TLS 설정을 확인하세요.",
@@ -1002,6 +1006,12 @@ fn main() {
             _ => (),
         })
         .setup(|app| {
+            let installer = connection::installer_setup();
+            if installer && connection::has_settings(app.handle()) {
+                app.handle().exit(0);
+                return Ok(());
+            }
+            app.manage(connection::PendingServer::default());
             diagnostics::start(app.handle());
             let updates = Arc::new(Updates(
                 Mutex::new(StreamState::default()),
@@ -1084,12 +1094,22 @@ fn main() {
                 preferences: preferences::Preferences::load(app.handle()),
             });
 
-            sync_tray_visibility(app.handle());
-            let start_hidden = cfg!(windows)
+            if !installer {
+                sync_tray_visibility(app.handle());
+            }
+            let start_hidden = !installer
+                && cfg!(windows)
                 && std::env::args_os().any(|arg| arg == windows::STARTUP_FLAG)
                 && tray_available(app.handle());
             app.state::<Desktop>().updates.0.lock().unwrap().hidden = start_hidden;
-            window.title(&title).visible(!start_hidden).build()?;
+            let window = if installer {
+                window
+                    .initialization_script("window.__ctalkInstallerSetup = true;")
+                    .title("C:Talk · 서버 설정")
+            } else {
+                window.title(&title)
+            };
+            window.visible(!start_hidden).build()?;
             diag::note(Level::Info, Module::App, Event::WindowCreated);
             if start_hidden {
                 diag::note(Level::Info, Module::App, Event::WindowHidden);
@@ -1109,6 +1129,10 @@ fn main() {
             match event {
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
+                    if connection::installer_setup() {
+                        window.app_handle().exit(0);
+                        return;
+                    }
                     if state.preferences.options().close_to_tray
                         && tray_available(window.app_handle())
                         && window.hide().is_ok()
@@ -1146,6 +1170,10 @@ fn main() {
             diagnostics::diagnostic_history,
             diagnostics::diagnostic_export,
             connection::diagnostic_network,
+            connection::saved_server,
+            connection::preview_server_certificate,
+            connection::save_server_trust,
+            connection::skip_installer_setup,
             diagnostics::open_diagnostics,
             #[cfg(windows)]
             updater::check_client_update,

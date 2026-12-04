@@ -161,6 +161,7 @@ pub enum Failure {
     CaUntrusted,
     TlsName,
     TlsTime,
+    TlsChanged,
     Tls,
     HttpStatus,
     InvalidResponse,

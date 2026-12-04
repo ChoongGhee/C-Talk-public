@@ -2,7 +2,7 @@
 set -eu
 
 if [ "$#" -lt 1 ] || [ ! -f "$1" ] || [ ! -x "$1" ]; then
-    printf 'Usage: sudo sh deploy/linux/install.sh /path/to/ctalk-server [--host <DNS-or-IPv4> [bind-IPv4]]\n' >&2
+    printf 'Usage: sudo sh deploy/linux/install.sh /path/to/ctalk-server [--host <DNS-or-IPv4> [bind-IPv4] [--port <1-65535>]]\n' >&2
     exit 2
 fi
 
@@ -13,12 +13,24 @@ require_root
 binary=$1
 shift
 hostname=
+address=
+requested_port=
 if [ "$#" -gt 0 ]; then
-    [ "$1" = --host ] && [ "$#" -ge 2 ] && [ "$#" -le 3 ] || fail 'Use --host <DNS-or-IPv4> [bind-IPv4].'
+    [ "$1" = --host ] && [ "$#" -ge 2 ] || fail 'Use --host <DNS-or-IPv4> [bind-IPv4] [--port <port>].'
     hostname=$2
     validate_host "$hostname"
-    if [ "$san" = IP ]; then address=${3:-$hostname}; else address=${3:-127.0.0.1}; fi
-    case "$address" in ''|*[!0-9.]*) fail 'Provide a bind IPv4 address.' ;; esac
+    shift 2
+    if [ "$san" = IP ]; then address=$hostname; else address=127.0.0.1; fi
+    case "${1:-}" in
+        ''|--port) ;;
+        *) address=$1; shift ;;
+    esac
+    validate_ipv4 "$address"
+    if [ "$#" -ne 0 ]; then
+        [ "$#" -eq 2 ] && [ "$1" = --port ] || fail 'Use --port <1-65535>.'
+        requested_port=$2
+        validate_port "$requested_port"
+    fi
 fi
 detect_systemd
 
@@ -47,12 +59,21 @@ install -d -o root -g ctalk -m 0750 /etc/ctalk /etc/ctalk/tls
 install -d -o ctalk -g ctalk -m 0750 /var/lib/ctalk
 if [ ! -e /etc/ctalk/server.env ]; then
     if [ -n "$hostname" ]; then
-        sed "s/^CTALK_BIND=127.0.0.1:/CTALK_BIND=$address:/" "$deploy_dir/../../.env.example" > "$unit.env"
+        sed "s/^CTALK_BIND=.*/CTALK_BIND=$address:${requested_port:-443}/" "$deploy_dir/../../.env.example" > "$unit.env"
         install -o root -g root -m 0600 "$unit.env" /etc/ctalk/server.env
         rm -f -- "$unit.env"
     else
         install -o root -g root -m 0600 "$deploy_dir/../../.env.example" /etc/ctalk/server.env
     fi
+fi
+bind=$(setting CTALK_BIND)
+port=${bind##*:}
+validate_port "$port"
+if [ -n "$requested_port" ] && [ "$port" -ne "$requested_port" ]; then
+    fail 'The existing server.env defines the port. Edit CTALK_BIND to change it.'
+fi
+if [ "$port" -lt 1024 ]; then
+    sed -i '/^NoNewPrivileges=/a AmbientCapabilities=CAP_NET_BIND_SERVICE\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE' "$unit"
 fi
 if [ -f "$passfile" ]; then
     chmod 0600 "$passfile"
@@ -66,7 +87,7 @@ if [ -n "$hostname" ]; then
     fi
     ensure_packages
     ensure_database
-    prepare_tls "$hostname" install
+    prepare_tls "$hostname" install "${bind%:*}"
     printf '%s\n' "$hostname" > "$unit.host"
     install -m 0600 "$unit.host" "$config/server-host"
     rm -f -- "$unit.host"
@@ -81,7 +102,8 @@ if [ -n "$hostname" ]; then
     systemctl enable "$service"
     systemctl restart "$service"
     readiness || fail 'HTTPS readiness failed. Check journalctl -u ctalk-server -n 30.'
-    [ ! -f "$tls/server-ca.pem" ] || printf 'Public CA for Windows: %s\n' "$tls/server-ca.pem"
+    printf 'Confirm this server certificate fingerprint in C:Talk:\n'
+    openssl x509 -in "$(setting CTALK_TLS_CERT)" -noout -sha256 -fingerprint
     printf 'Create the first account with: sudo sh %s/create-user.sh <login> "<display name>" ADMIN\n' "$deploy_dir"
 else
     printf 'Set /etc/ctalk/server.env, /etc/ctalk/pgpass, and the TLS certificate and key before starting ctalk-server.\n'

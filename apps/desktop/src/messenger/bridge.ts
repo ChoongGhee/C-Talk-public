@@ -69,6 +69,7 @@ export type NetworkUpdate = {
   configurationError: string | null
   snapshot: {
     phase: 'signed_out' | 'connecting' | 'ready' | 'reconnecting' | 'ended' | 'blocked'
+    certificateChanged?: boolean
     user: { userId: string; displayName: string; role: 'USER' | 'ADMIN' } | null
     rooms: { rooms: { roomId: string; name: string; kind: 'direct' | 'group'; selfChat?: boolean; archived: boolean; headMessageSeq: string; unreadCount: number; readState: { lastReadMessageSeq: string };
       memberReads?: MemberReadCursor[] | null }[] } | null

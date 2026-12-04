@@ -28,7 +28,9 @@ use tokio_tungstenite::{
 use uuid::Uuid;
 
 mod probe;
+mod trust;
 pub use probe::{ProbeReport, ProbeStep};
+pub use trust::{certificate_fingerprint, inspect_certificate};
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -63,6 +65,7 @@ pub enum LoginFailure {
     TlsUntrusted,
     TlsName,
     TlsTime,
+    TlsChanged,
     Tls,
     HttpStatus(u16),
     InvalidResponse,
@@ -269,17 +272,7 @@ impl ServerApiClient {
         json(self.http.get(url).bearer_auth(token)).await
     }
     pub fn new(server_url: &str, ca_pem: Option<&[u8]>) -> Result<Self, ClientError> {
-        let base = Url::parse(server_url).map_err(|_| ClientError::Configuration)?;
-        if base.scheme() != "https"
-            || base.host().is_none()
-            || !base.username().is_empty()
-            || base.password().is_some()
-            || base.path() != "/"
-            || base.query().is_some()
-            || base.fragment().is_some()
-        {
-            return Err(ClientError::Configuration);
-        }
+        let base = server_origin(server_url)?;
         let mut roots = RootCertStore::empty();
         roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
         if let Some(pem) = ca_pem {
@@ -309,6 +302,16 @@ impl ServerApiClient {
                 .map_err(|_| ClientError::Configuration)?
                 .with_root_certificates(roots)
                 .with_no_client_auth();
+        Self::with_tls(base, tls)
+    }
+
+    pub fn new_pinned(server_url: &str, certificate: &[u8]) -> Result<Self, ClientError> {
+        let base = server_origin(server_url)?;
+        let tls = trust::tls(Some(certificate))?;
+        Self::with_tls(base, tls)
+    }
+
+    fn with_tls(base: Url, tls: ClientConfig) -> Result<Self, ClientError> {
         let http = Client::builder()
             .tls_backend_preconfigured(tls.clone())
             .https_only(true)
@@ -582,6 +585,15 @@ impl ServerApiClient {
                     }
                 }),
             Error::Protocol(_) => ClientError::Protocol,
+            Error::Io(ref cause)
+                if error_chain(cause).any(|error| {
+                    error
+                        .downcast_ref::<rustls::Error>()
+                        .is_some_and(|error| matches!(tls_failure(error), LoginFailure::TlsChanged))
+                }) =>
+            {
+                LoginStage::Discovery.failed(LoginFailure::TlsChanged)
+            }
             _ => ClientError::Network,
         })?;
         while let Some(frame) = socket.next().await {
@@ -608,6 +620,21 @@ impl ServerApiClient {
     }
 }
 
+fn server_origin(server_url: &str) -> Result<Url, ClientError> {
+    let base = Url::parse(server_url).map_err(|_| ClientError::Configuration)?;
+    if base.scheme() != "https"
+        || base.host().is_none()
+        || !base.username().is_empty()
+        || base.password().is_some()
+        || base.path() != "/"
+        || base.query().is_some()
+        || base.fragment().is_some()
+    {
+        return Err(ClientError::Configuration);
+    }
+    Ok(base)
+}
+
 fn certificate_error() -> ClientError {
     diag::emit(
         Level::Warn,
@@ -625,6 +652,9 @@ fn tls_failure(tls: &rustls::Error) -> LoginFailure {
     use rustls::CertificateError as Cert;
     match tls {
         rustls::Error::InvalidCertificate(Cert::UnknownIssuer) => LoginFailure::TlsUntrusted,
+        rustls::Error::InvalidCertificate(Cert::ApplicationVerificationFailure) => {
+            LoginFailure::TlsChanged
+        }
         rustls::Error::InvalidCertificate(
             Cert::NotValidForName | Cert::NotValidForNameContext { .. },
         ) => LoginFailure::TlsName,
@@ -709,6 +739,7 @@ impl From<LoginFailure> for Failure {
             LoginFailure::TlsUntrusted => Self::CaUntrusted,
             LoginFailure::TlsName => Self::TlsName,
             LoginFailure::TlsTime => Self::TlsTime,
+            LoginFailure::TlsChanged => Self::TlsChanged,
             LoginFailure::Tls => Self::Tls,
             LoginFailure::HttpStatus(_) => Self::HttpStatus,
             LoginFailure::InvalidResponse => Self::InvalidResponse,
