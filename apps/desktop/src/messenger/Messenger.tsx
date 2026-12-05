@@ -7,6 +7,7 @@ import {
   Search,
   Settings,
   UserRoundPlus,
+  Upload,
   Users,
   X,
 } from 'lucide-react'
@@ -68,8 +69,9 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
     : peer?.member.displayName ?? (room ? previews[room.id]?.peerName ?? room.name : '대화방')
   const composerKey = peer ? 'peer:' + peer.member.userId : roomId
   const [commandResponse, setCommandResponse] = useState<{ conversation: string; content: ReactNode } | null>(null)
-  const canImport = native && network?.snapshot?.user?.role === 'ADMIN'
+  const canImport = native && Boolean(network?.snapshot?.user)
   const [panel, setPanel] = useState<'create' | 'import' | 'export' | null>(null)
+  const [importRoomId, setImportRoomId] = useState<string>()
   const [settingsOpen, setSettingsOpen] = useState(false)
   const settingsButton = useRef<HTMLButtonElement>(null)
   const [loggingOut, setLoggingOut] = useState(false)
@@ -93,6 +95,10 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
   }, [])
   const hasAccount = Boolean(network?.snapshot?.user ?? user)
   const visibleRoomId = room?.id
+  function openHistoryImport(roomId?: string) {
+    setImportRoomId(roomId)
+    setPanel('import')
+  }
   useEffect(() => {
     if (!hasAccount) return
     trace('main_mounted')
@@ -273,7 +279,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
         <div id="sidebar-rooms" className="sidebar-tabpanel" role={native ? 'tabpanel' : undefined}
           aria-labelledby={native ? 'sidebar-tab-rooms' : undefined} hidden={tab !== 'rooms'}>
           <RoomList previews={previews} select={selectRoom} createGroup={native ? createGroup : undefined}
-            importHistory={canImport ? () => setPanel('import') : undefined}
+            importHistory={canImport ? () => openHistoryImport() : undefined}
             searchRef={roomSearch} hasPeer={hasPeer} />
         </div>
         {native && <div id="sidebar-members" className="sidebar-tabpanel" role="tabpanel"
@@ -368,6 +374,10 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
               <IconButton label="대화 이력 내보내기" disabled={!online}
                 onClick={() => setPanel('export')}><Download size={17} /></IconButton>
             )}
+            {room && canImport && !room.archived && (
+              <IconButton label="이 방에 대화 이력 가져오기" disabled={!online}
+                onClick={() => openHistoryImport(room.id)}><Upload size={17} /></IconButton>
+            )}
             {room && <div className="room-members-actions">
               <button type="button" className="members" title="참여자 보기" aria-label="참여자 보기"
                 aria-expanded={activeTool === 'members'} aria-controls={roomPanelId}
@@ -442,12 +452,12 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
           onCommandResponse={(content) => setCommandResponse({ conversation: composerKey, content })} />}
       </section>
       {settingsOpen && <SettingsView user={user} native={native} roomId={room?.id} close={returnToChat}
-        importHistory={canImport ? () => setPanel('import') : undefined} online={online} />}
+        importHistory={canImport ? () => openHistoryImport() : undefined} online={online} />}
       {group && leaving?.roomId === group.id && <RoomLeave key={group.id} room={group}
         attempts={roomAttempts.current} close={closeLeave} />}
       {native && panel === 'create' && <RoomCreate directory={directory} peer={groupPeer}
         open={setPendingRoom} close={() => setPanel(null)} />}
-      {canImport && panel === 'import' && <HistoryImport rooms={rooms} directory={directory} close={() => setPanel(null)}
+      {canImport && panel === 'import' && <HistoryImport rooms={rooms} directory={directory} destinationRoomId={importRoomId} close={() => setPanel(null)}
         open={(id) => { setPendingRoom(id); setPanel(null) }} />}
       {native && room && panel === 'export' && <HistoryExport key={room.id} room={room} close={() => setPanel(null)} />}
     </main></AvatarPhotos.Provider>

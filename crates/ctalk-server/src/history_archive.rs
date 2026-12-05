@@ -18,6 +18,7 @@ use ctalk_protocol::{
 };
 use serde::Serialize;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use sqlx::{types::Json as DbJson, PgConnection};
 use std::collections::{HashMap, HashSet};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
@@ -83,9 +84,6 @@ pub async fn check(
     input: Result<Json<HistoryImportKey>, JsonRejection>,
 ) -> Result<Json<Option<HistoryImportResult>>, ApiError> {
     let (mut tx, actor) = rooms::authenticated_snapshot(&state, &headers).await?;
-    if !actor.is_admin {
-        return Err(ApiError(Code::Forbidden));
-    }
     let key = json_input(input)?;
     validate_key(&key)?;
     Ok(Json(previous(&mut tx, actor.user_id, &key).await?))
@@ -96,10 +94,7 @@ pub async fn import(
     request: Request,
 ) -> Result<Json<HistoryImportResult>, ApiError> {
     let digest = bearer(request.headers())?;
-    let actor = auth::authenticate(&mut *state.pool.acquire().await?, &digest).await?;
-    if !actor.is_admin {
-        return Err(ApiError(Code::Forbidden));
-    }
+    auth::authenticate(&mut *state.pool.acquire().await?, &digest).await?;
     let input = json_input(Json::<HistoryImportRequest>::from_request(request, &state).await)?;
     validate_key(&input.key)?;
     let archive = Validated::parse(&input.document)?;
@@ -107,9 +102,7 @@ pub async fn import(
     let _order = state.connections.mutations.lock().await;
     let mut tx = state.pool.begin().await?;
     let actor = auth::lock_account(&mut tx, &digest).await?;
-    if !actor.is_admin {
-        return Err(ApiError(Code::Forbidden));
-    }
+    let restore_peer_reactions = actor.is_admin;
     let actor = actor.user_id;
     if let Some(receipt) = previous(&mut tx, actor, &input.key).await? {
         return Ok(Json(receipt));
@@ -129,7 +122,7 @@ pub async fn import(
     rooms::membership(&mut tx, room_id, actor)
         .await?
         .ok_or(ApiError(Code::RoomNotFound))?;
-    let count = append(&mut tx, &room, actor, archive).await?;
+    let count = append(&mut tx, &room, actor, archive, restore_peer_reactions).await?;
     sqlx::query(
         "INSERT INTO history_imports(room_id,file_sha256,actor_user_id,archive_name,imported_count)
                  VALUES($1,$2,$3,$4,$5)",
@@ -141,6 +134,14 @@ pub async fn import(
     .bind(count as i32)
     .execute(&mut *tx)
     .await?;
+    if count == 0 {
+        tx.commit().await?;
+        return Ok(Json(HistoryImportResult {
+            room_id,
+            imported_count: 0,
+            duplicate: false,
+        }));
+    }
 
     let inventory = sqlx::query_as::<_, (Uuid, i64)>(
         "SELECT u.user_id,u.membership_version FROM room_members m JOIN users u USING(user_id)
@@ -169,6 +170,95 @@ struct Validated<'a> {
     authors: HashMap<&'a str, &'a ImportedAuthor>,
     messages: Vec<(&'a HistoryMessage, String, Uuid)>,
     ids: HashMap<Uuid, Uuid>,
+}
+
+impl Validated<'_> {
+    fn byline(&self, message: &HistoryMessage) -> ImportedAuthor {
+        let mut author = self.authors[message.author_key.as_str()].clone();
+        author.source = Some(match self.format {
+            HistoryFormat::Ctalk => author.source.unwrap_or(HistoryFormat::Ctalk),
+            format => format,
+        });
+        author
+    }
+}
+
+fn fingerprint(author: &ImportedAuthor, at: &str, text: &str, system: bool) -> [u8; 32] {
+    let name = author.user_id.is_none().then(|| author.name.trim());
+    let identity = (author.source, author.user_id, name, at, text, system);
+    Sha256::digest(serde_json::to_vec(&identity).expect("serializable import identity")).into()
+}
+
+async fn skip_existing(
+    db: &mut PgConnection,
+    room_id: Uuid,
+    archive: &mut Validated<'_>,
+) -> Result<(), ApiError> {
+    let source_ids: Vec<_> = archive.ids.keys().copied().collect();
+    let mut exact = HashMap::new();
+    if !source_ids.is_empty() {
+        let existing: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+            "SELECT message_id,import_source_message_id FROM messages
+             WHERE room_id=$1 AND (message_id=ANY($2) OR import_source_message_id=ANY($2))",
+        )
+        .bind(room_id)
+        .bind(&source_ids)
+        .fetch_all(&mut *db)
+        .await?;
+        for &(id, source) in &existing {
+            if let Some(source) = source {
+                exact.insert(source, id);
+            }
+        }
+        for (id, _) in existing {
+            if archive.ids.contains_key(&id) {
+                exact.insert(id, id);
+            }
+        }
+    }
+
+    // The exported rows' fallback timestamps have already been normalized to UTC milliseconds.
+    let times: Vec<_> = archive.messages.iter().map(|(_, at, _)| at.as_str()).collect();
+    let existing: Vec<(Uuid, OffsetDateTime, String, bool, DbJson<ImportedAuthor>)> = sqlx::query_as(
+        "SELECT message_id,created_at,text,system,imported_byline FROM messages
+         WHERE room_id=$1 AND imported_byline IS NOT NULL AND import_source_message_id IS NULL
+           AND kind='text' AND created_at IN (SELECT value::timestamptz FROM unnest($2::text[]) AS t(value))
+         ORDER BY message_seq DESC",
+    )
+    .bind(room_id)
+    .bind(times)
+    .fetch_all(db)
+    .await?;
+    let claimed: HashSet<_> = exact.values().copied().collect();
+    let mut fingerprints: HashMap<_, Vec<_>> = HashMap::new();
+    for (id, at, text, system, DbJson(author)) in existing {
+        if !claimed.contains(&id) {
+            fingerprints
+                .entry(fingerprint(&author, &auth::timestamp(at), &text, system))
+                .or_default()
+                .push(id);
+        }
+    }
+
+    let mut appended = Vec::with_capacity(archive.messages.len());
+    for (entry, at, id) in std::mem::take(&mut archive.messages) {
+        let source = entry.message_id.filter(|_| archive.format == HistoryFormat::Ctalk);
+        let known = source.and_then(|source| exact.get(&source).copied());
+        let matched = known.or_else(|| {
+            fingerprints
+                .get_mut(&fingerprint(&archive.byline(entry), &at, &entry.text, entry.system))
+                .and_then(Vec::pop)
+        });
+        if let Some(existing) = matched {
+            if let Some(source) = source {
+                archive.ids.insert(source, existing);
+            }
+        } else {
+            appended.push((entry, at, id));
+        }
+    }
+    archive.messages = appended;
+    Ok(())
 }
 
 impl<'a> Validated<'a> {
@@ -242,13 +332,15 @@ struct ImportRow<'a> {
     created_at: &'a str,
     system: bool,
     imported_byline: ImportedAuthor,
+    import_source_message_id: Option<Uuid>,
 }
 
 async fn append(
     db: &mut PgConnection,
     room: &rooms::Room,
     actor: Uuid,
-    archive: Validated<'_>,
+    mut archive: Validated<'_>,
+    restore_peer_reactions: bool,
 ) -> Result<usize, ApiError> {
     let room_id = room.room_id;
     let members: HashSet<_> = rooms::participants(db, room_id)
@@ -271,17 +363,13 @@ async fn append(
     if targets.iter().any(|target| !accounts.contains(target)) {
         return Err(ApiError(Code::InvalidRequest));
     }
+    skip_existing(db, room_id, &mut archive).await?;
     for (batch, entries) in archive.messages.chunks(200).enumerate() {
         let rows: Vec<_> = entries
             .iter()
             .enumerate()
             .map(|(offset, (entry, at, id))| {
                 let sequence = room.last_message_seq + (batch * 200 + offset + 1) as i64;
-                let mut author = archive.authors[entry.author_key.as_str()].clone();
-                author.source = Some(match archive.format {
-                    HistoryFormat::Ctalk => author.source.unwrap_or(HistoryFormat::Ctalk),
-                    format => format,
-                });
                 ImportRow {
                     message_id: *id,
                     message_seq: sequence,
@@ -290,15 +378,16 @@ async fn append(
                     search_text: search::key(&entry.text),
                     system: entry.system,
                     sender_id: actor,
-                    imported_byline: author,
+                    imported_byline: archive.byline(entry),
+                    import_source_message_id: entry.message_id.filter(|_| archive.format == HistoryFormat::Ctalk),
                 }
             })
             .collect();
         sqlx::query(
-            "INSERT INTO messages(room_id,message_id,message_seq,sender_id,kind,text,search_text,created_at,reply_to_message_id,system,imported_byline)
-             SELECT $1,message_id,message_seq,sender_id,'text',text,search_text,created_at,NULL,system,imported_byline
+            "INSERT INTO messages(room_id,message_id,message_seq,sender_id,kind,text,search_text,created_at,reply_to_message_id,system,imported_byline,import_source_message_id)
+             SELECT $1,message_id,message_seq,sender_id,'text',text,search_text,created_at,NULL,system,imported_byline,import_source_message_id
              FROM jsonb_to_recordset($2) AS m(message_id uuid,message_seq bigint,sender_id uuid,text text,search_text text,
-                 created_at timestamptz,system boolean,imported_byline jsonb)",
+                 created_at timestamptz,system boolean,imported_byline jsonb,import_source_message_id uuid)",
         ).bind(room_id).bind(DbJson(&rows)).execute(&mut *db).await?;
     }
 
@@ -336,7 +425,7 @@ async fn append(
                         .authors
                         .get(key.as_str())
                         .and_then(|author| author.user_id);
-                    if let Some(user) = user.filter(|id| members.contains(id)) {
+                    if let Some(user) = user.filter(|id| members.contains(id) && (restore_peer_reactions || *id == actor)) {
                         if seen.len() < 256 && seen.insert((user, reaction.reaction_id.as_str())) {
                             reactions.push(json!({"message_id":id,"user_id":user,"reaction_id":reaction.reaction_id}));
                         }

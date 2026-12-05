@@ -408,7 +408,7 @@ impl SessionManager {
         &self,
         key: ctalk_protocol::HistoryImportKey,
     ) -> Result<Option<ctalk_protocol::HistoryImportResult>, ClientError> {
-        let session = self.ready_session(true).await?;
+        let session = self.ready_session(false).await?;
         let reply = self.api.history_check(&session.session_token, &key).await?;
         self.finish_session(session.session_id, reply)
     }
@@ -417,7 +417,7 @@ impl SessionManager {
         &self,
         request: ctalk_protocol::HistoryImportRequest,
     ) -> Result<ctalk_protocol::HistoryImportResult, ClientError> {
-        let session = self.ready_session(true).await?;
+        let session = self.ready_session(false).await?;
         let reply = self
             .api
             .history_import(&session.session_token, &request)

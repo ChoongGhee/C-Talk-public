@@ -53,12 +53,12 @@ async fn postgres_history_import_keeps_order_and_authorizes_room(pool: PgPool) {
             {"authorKey":"map","createdAt":"2020-01-02T01:00:00Z","text":"같은 메시지"}
         ]
     }});
-    for (auth, expected) in [(rt, StatusCode::FORBIDDEN), (xt, StatusCode::NOT_FOUND)] {
+    for (auth, expected) in [(None, StatusCode::UNAUTHORIZED), (Some(xt.as_str()), StatusCode::NOT_FOUND)] {
         let res = call(
             app,
             Method::POST,
             HISTORY_IMPORT_PATH,
-            Some(auth),
+            auth,
             Some(input.clone()),
         )
         .await;
@@ -76,7 +76,7 @@ async fn postgres_history_import_keeps_order_and_authorizes_room(pool: PgPool) {
             app,
             Method::POST,
             HISTORY_CHECK_PATH,
-            Some(ot),
+            Some(rt),
             Some(key.clone()),
         )
     };
@@ -88,7 +88,7 @@ async fn postgres_history_import_keeps_order_and_authorizes_room(pool: PgPool) {
             app,
             Method::POST,
             HISTORY_IMPORT_PATH,
-            Some(ot),
+            Some(rt),
             Some(input.clone()),
         )
     };
@@ -273,4 +273,91 @@ async fn postgres_history_import_keeps_order_and_authorizes_room(pool: PgPool) {
     let next = submit(&mut owner_ws, Some(room), message("새 실시간 메시지")).await;
     assert_eq!(next.outcome, Outcome::Committed);
     assert_eq!(next.message_seq, Some(Seq(imported[2].message_seq.0 + 1)));
+}
+
+#[sqlx::test]
+#[ignore = "requires a disposable PostgreSQL test cluster with CREATE DATABASE"]
+async fn postgres_history_import_appends_only_new_records(pool: PgPool) {
+    auth::create_user(&pool, "importer", "importer", PASSWORD, Role::User)
+        .await
+        .unwrap();
+    auth::create_user(&pool, "peer", "peer", PASSWORD, Role::User)
+        .await
+        .unwrap();
+    let network = network(&pool).await;
+    let Network { api, app, url, tls, .. } = &network;
+    let importer = login(api, "importer").await;
+    let peer = login(api, "peer").await;
+    let token = &importer.session_token;
+    let mut ws = socket(url, tls, token, SUBPROTOCOL).await.unwrap();
+    ready(&mut ws, importer.session_id).await;
+    let room = submit(
+        &mut ws,
+        None,
+        CommandBody::RoomCreate {
+            kind: RoomKind::Group,
+            name: Some("원본과 같은 이름".into()),
+            member_ids: vec![peer.user.user_id],
+        },
+    )
+    .await
+    .room_id
+    .unwrap();
+    let live = submit(&mut ws, Some(room), message("실시간 메시지")).await;
+    let live_id = live.message_id.unwrap();
+    let body = |filename: char, format: &str, messages: Vec<serde_json::Value>| {
+        json!({
+            "key":{"target":{"kind":"existing","roomId":room},"fileSha256":filename.to_string().repeat(64)},
+            "document":{"schemaVersion":1,"roomName":"원본과 같은 이름",
+                "format":format,"authors":[{"key":"old","name":"원본 발신자"}],"messages":messages}
+        })
+    };
+    let add = |input| async {
+        decode::<HistoryImportResult>(
+            call(app, Method::POST, HISTORY_IMPORT_PATH, Some(token), Some(input)).await,
+            StatusCode::OK,
+        )
+        .await
+    };
+    let entry = |text: &str| json!({"authorKey":"old","createdAt":"2020-01-01T09:00:00+09:00","text":text});
+    let same = entry("반복");
+    assert_eq!(add(body('1', "hiworks_txt", vec![same.clone(), same.clone()])).await.imported_count, 2);
+    let incremental = vec![same.clone(), same.clone(), same, entry("새 이력")];
+    assert_eq!(add(body('2', "hiworks_txt", incremental.clone())).await.imported_count, 2);
+    assert_eq!(add(body('3', "hiworks_txt", incremental)).await.imported_count, 0);
+
+    let source = Uuid::new_v4();
+    let mut exact = entry("원본 ID가 있는 메시지");
+    exact["messageId"] = json!(source);
+    exact["replyToMessageId"] = json!(live_id);
+    let mut native = entry("복사본으로 중복될 실시간 메시지");
+    native["messageId"] = json!(live_id);
+    assert_eq!(add(body('4', "ctalk", vec![native, exact.clone()])).await.imported_count, 1);
+    let mut reply = entry("이미 가져온 원문에 답장");
+    reply["messageId"] = json!(Uuid::new_v4());
+    reply["replyToMessageId"] = json!(source);
+    assert_eq!(add(body('5', "ctalk", vec![exact, reply])).await.imported_count, 1);
+
+    let snapshot = api.snapshot(token, room).await.unwrap();
+    let messages = snapshot.messages;
+    assert_eq!(messages.len(), 7);
+    assert_eq!(messages[0].message_id, live_id);
+    assert_eq!(messages[0].text.as_deref(), Some("실시간 메시지"));
+    assert_eq!(messages[1..4].iter().filter(|entry| entry.text.as_deref() == Some("반복")).count(), 3);
+    assert_eq!(messages[4].text.as_deref(), Some("새 이력"));
+    assert_eq!(messages[5].reply_to_message_id, Some(live_id));
+    assert_ne!(messages[5].message_id, source);
+    assert_eq!(messages[6].reply_to_message_id, Some(messages[5].message_id));
+    assert!(messages.iter().enumerate().all(|(index, message)| message.message_seq == Seq(index as i64 + 1)));
+    let private = json!({
+        "key":{"target":{"kind":"archive","name":"원본과 같은 이름"},"fileSha256":"a".repeat(64)},
+        "document":{"schemaVersion":1,"roomName":"원본과 같은 이름","format":"hiworks_txt",
+            "authors":[{"key":"old","name":"원본 발신자"}],"messages":[entry("개인 이력")]}
+    });
+    let private = add(private).await;
+    assert_ne!(private.room_id, room);
+    assert!(matches!(
+        api.snapshot(&peer.session_token, private.room_id).await,
+        Err(ClientError::Remote(ErrorCode::RoomNotFound))
+    ));
 }

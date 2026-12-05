@@ -19,15 +19,16 @@ function failure(cause: unknown) {
   return cause instanceof Error ? cause.message : errorMessage(cause)
 }
 
-export function HistoryImport({ rooms, directory, close, open }: {
-  rooms: Room[]; directory: DirectorySnapshot | null; close: () => void; open: (id: string) => void
+export function HistoryImport({ rooms, directory, destinationRoomId, close, open }: {
+  rooms: Room[]; directory: DirectorySnapshot | null; destinationRoomId?: string
+  close: () => void; open: (id: string) => void
 }) {
   const read = useRef(0)
   const [source, setSource] = useState<Source>()
   const [available, setAvailable] = useState<HistoryFormat[]>([])
   const [format, setFormat] = useState<HistoryFormat | ''>('')
   const [preview, setPreview] = useState<HistoryPreview>()
-  const [targetRoom, setTargetRoom] = useState('')
+  const [targetRoom, setTargetRoom] = useState<string | null>(null)
   const [archiveName, setArchiveName] = useState('')
   const [mapping, setMapping] = useState<Record<string, string>>({})
   const [authorPage, setAuthorPage] = useState(0)
@@ -59,6 +60,7 @@ export function HistoryImport({ rooms, directory, close, open }: {
     return result
   }, [preview, members])
   const target = useMemo<HistoryTarget | null>(() => {
+    if (targetRoom === null) return null
     const name = archiveName.trim()
     if (targetRoom) return rooms.some(({ id, archived }) => id === targetRoom && !archived)
       ? { kind: 'existing', roomId: targetRoom } : null
@@ -79,6 +81,9 @@ export function HistoryImport({ rooms, directory, close, open }: {
     try {
       const parsed = parseHistory(file, next)
       setPreview(parsed)
+      const candidateRoomId = destinationRoomId ?? parsed.document.roomId
+      const matchingRoom = rooms.find((room) => !room.archived && room.id === candidateRoomId)
+      setTargetRoom(matchingRoom?.id ?? null)
       setArchiveName(Array.from(parsed.document.roomName).slice(0, 80).join(''))
     } catch (cause) {
       setPreview(undefined)
@@ -153,8 +158,9 @@ export function HistoryImport({ rooms, directory, close, open }: {
     <div className="history-form">
       {receipt ? <>
         <p role="status">{receipt.duplicate
-          ? `이미 가져온 파일입니다. 기존 메시지 ${receipt.importedCount}건을 유지했습니다.`
-          : `메시지 ${receipt.importedCount}건을 가져왔습니다.`}</p>
+          ? '이 방에 이미 가져온 파일입니다.'
+          : receipt.importedCount === 0 ? '새로 추가할 메시지가 없습니다.'
+            : `메시지 ${receipt.importedCount}건을 추가했습니다. 기존 이력과 겹치는 ${Math.max(0, (preview?.document.messages.length ?? receipt.importedCount) - receipt.importedCount)}건을 건너뛰었습니다.`}</p>
         <button type="button" className="primary" onClick={() => open(receipt.roomId)}>채팅방 열기</button>
       </> : <>
         <label>이력 파일<input type="file" aria-label="이력 파일" accept=".md,.markdown,.html,.htm,.txt,.json"
@@ -198,14 +204,23 @@ export function HistoryImport({ rooms, directory, close, open }: {
             </div>}
           </details>
           <label>대상 채팅방
-            <select aria-label="대상 채팅방" value={targetRoom} disabled={pageBusy} onChange={(event) => setTargetRoom(event.target.value)}>
-              <option value="">새 이관용 채팅방</option>
-              {rooms.filter((room) => !room.archived).map((room) => <option key={room.id} value={room.id}>{room.name}</option>)}
+            <select aria-label="대상 채팅방" value={targetRoom ?? 'unselected'} disabled={pageBusy} onChange={(event) => setTargetRoom(event.target.value)}>
+              <option value="unselected" disabled>대상 채팅방을 선택하세요</option>
+              <option value="">새 개인 이관용 채팅방</option>
+              {rooms.filter((room) => !room.archived).map((room) => <option key={room.id} value={room.id}>
+                {rooms.some((other) => other.id !== room.id && !other.archived && other.name === room.name)
+                  ? `${room.name} · ${room.memberCount}명 · ${room.id.slice(-8)}` : room.name}
+              </option>)}
             </select>
           </label>
-          {!targetRoom && <label>새 채팅방 이름<input aria-label="새 채팅방 이름" value={archiveName}
+          <p className="muted">{preview.document.format === 'hiworks_txt'
+            ? '하이웍스 이력을 합칠 대상 C:Talk 방을 확인하세요. 이어진 파일도 같은 방을 선택하세요.'
+            : !destinationRoomId && preview.document.roomId && rooms.some((room) => !room.archived && room.id === preview.document.roomId)
+            ? '원본과 같은 방 ID를 찾았습니다. 가져오기 전에 대상 채팅방을 확인하세요.'
+            : '같은 대화의 이어진 파일이라면 이전에 가져온 채팅방을 선택하세요.'}</p>
+          {targetRoom === '' && <label>새 채팅방 이름<input aria-label="새 채팅방 이름" value={archiveName}
             disabled={pageBusy} onChange={(event) => setArchiveName(event.target.value)} /></label>}
-          {checked && duplicate === null && <p role="status">이 대상에 등록된 동일 파일이 없습니다.</p>}
+          {checked && duplicate === null && <p role="status">새로 추가할 메시지는 가져오기에서 확인합니다.</p>}
           <div className="history-actions">
             <button type="button" disabled={pageBusy || !key || checked} onClick={() => void check()}>중복 확인</button>
             <button type="button" className="primary" disabled={pageBusy || !key || !checked} onClick={() => void save()}>가져오기</button>
