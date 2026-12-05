@@ -21,7 +21,16 @@ C:Talk은 시작할 때와 실행 중 4시간마다 GitHub Releases에서 정식
 
 ## Linux 서버
 
-[Linux 서버 v0.2.6](https://github.com/ChoongGhee/C-Talk-public/releases/tag/v0.2.6)의 `ctalk-server-0.2.6-linux-x86_64.tar.gz`를 풀고 [Linux 배포 문서](../deploy/linux/README.md)에 따라 설치합니다. Ubuntu 16.04에서도 같은 바이너리를 사용하며 기존 Windows v0.2.5 클라이언트와 호환됩니다.
+[최신 릴리스](https://github.com/ChoongGhee/C-Talk-public/releases/latest)의 `ctalk-server-<버전>-linux-x86_64.tar.gz`를 풀고 [Linux 배포 문서](../deploy/linux/README.md)에 따라 설치합니다. 서버 바이너리는 musl로 정적 링크되며 PostgreSQL 15 이상을 사용합니다.
+
+## Windows 한 대에서 테스트
+
+1. [최신 릴리스](https://github.com/ChoongGhee/C-Talk-public/releases/latest)의 `CTalk-Local-Test-<버전>-x64.zip`을 받습니다.
+2. ZIP을 모두 풀고 `Start-Test.bat`를 실행합니다. 설치 권한, Docker, PostgreSQL, 별도 인증서 설정 없이 서버와 두 클라이언트가 실행됩니다. WebView2 Runtime은 필요합니다.
+3. 두 창에 각각 `alice`와 `bob`으로 로그인합니다. 두 계정의 비밀번호는 `ctalk-test`입니다. 양쪽에서 `연결 검증` 방을 열어 메시지를 주고받습니다.
+4. 콘솔에서 Ctrl+C를 누르거나 두 클라이언트를 시스템 트레이 메뉴에서 종료합니다.
+
+서버는 `127.0.0.1`에만 바인딩되며, 샘플 데이터는 실행할 때마다 초기화됩니다. 정식으로 설치한 앱의 설정 및 대화 이력과 격리됩니다.
 
 ## 소스에서 빌드
 
@@ -43,7 +52,9 @@ sh scripts/build-linux-release.sh
 
 ### 공개 Windows 릴리스
 
-1. `apps/desktop/src-tauri/tauri.conf.json`, `apps/desktop/src-tauri/Cargo.toml`, `apps/desktop/package.json`의 클라이언트 버전을 맞춥니다. Cargo 버전 변경 후 `cargo check -p ctalk-desktop`으로 lockfile을 갱신합니다.
+1. `Cargo.toml`의 워크스페이스 버전과 `apps/desktop/src-tauri/tauri.conf.json`, `package.json`, `apps/desktop/package.json`의 버전을 맞춥니다. `cargo update --workspace`로 lockfile을 갱신합니다.
 2. 릴리스 호스트에서 `TAURI_SIGNING_PRIVATE_KEY`에 전용 업데이트 서명키 파일 경로를 설정합니다. Windows의 기본 경로는 `%LOCALAPPDATA%\CTalkReleaseSigning\ctalk-public.key`입니다. 암호가 있는 키는 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`도 설정합니다. 서명키는 보호된 저장소에 백업하고 저장소와 릴리스에는 공개키만 포함합니다.
 3. `powershell -NoProfile -File scripts/build-windows-release.ps1 -SignedUpdate`를 실행합니다. `outputs/v<버전>-public/`에 설치 파일, `.sig`, `latest.json`이 생성됩니다.
 4. 빌드한 커밋에 `v<버전>` 태그를 붙이고, GitHub Release 초안에 세 파일을 올립니다. 파일명과 태그가 `latest.json`과 일치하는지 확인하고 정식 릴리스로 게시합니다. 업데이트는 최신 정식 릴리스에서 이 매니페스트를 읽으므로, 정식 Windows 배포에는 항상 세 파일을 함께 게시합니다.
+
+같은 커밋에서 `powershell -NoProfile -File scripts/build-local-test.ps1`을 실행하면 `outputs/local-test/`에 Windows 로컬 테스트 ZIP이 생성됩니다.

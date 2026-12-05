@@ -1,5 +1,5 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
-import { Modal } from '../ui'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { Modal, SearchField } from '../ui'
 import { Avatar } from './Avatar'
 import { errorMessage, type Member, type Room } from './bridge'
 import type { DirectoryMember, DirectorySnapshot } from './MemberDirectory'
@@ -8,22 +8,31 @@ import { useChat } from './store'
 
 type RoomAction = ReturnType<typeof useRoomAction>
 
-function useRoomAction(done: (roomId: string | null) => void) {
-  const [attempt, setAttempt] = useState<TrackedCommand | null>(null)
+type RoomAttempts = Map<string, TrackedCommand>
+
+function useRoomAction(done: (roomId: string | null) => void, attempts?: RoomAttempts, key = '') {
+  const [attempt, setAttempt] = useState<TrackedCommand | null>(() => attempts?.get(key) ?? null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const running = useRef(false)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   async function run(command: TrackedCommand, retry = false) {
     if (running.current) return
     running.current = true
+    attempts?.set(key, command)
     setAttempt(command)
     setBusy(true)
     setError('')
     try {
       const receipt = await nativeChat.track(command, retry)
+      if (receipt && attempts?.get(key) === command) attempts.delete(key)
       if (receipt?.outcome === 'committed') {
         setAttempt(null)
-        done(receipt.roomId)
+        if (mounted.current) done(receipt.roomId)
       } else if (receipt?.outcome === 'rejected') {
         setAttempt(null)
         setError('요청이 거부되었습니다. ' + (receipt.error?.code ?? ''))
@@ -58,10 +67,9 @@ function MemberPicker({ directory, excluded, selected, update, disabled }: {
   disabled: boolean
 }) {
   const [fallback, setFallback] = useState<(Pick<DirectoryMember, 'userId' | 'displayName'>
-    & Partial<Pick<DirectoryMember, 'profile'>>)[]>([])
+    & Partial<Pick<DirectoryMember, 'profile'>>)[] | null>(null)
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
-  const label = useId()
   useEffect(() => {
     if (directory) return
     let live = true
@@ -85,7 +93,7 @@ function MemberPicker({ directory, excluded, selected, update, disabled }: {
     }
     const term = query.trim().toLocaleLowerCase('ko')
     const grouped = new Map<string, { userId: string; displayName: string; detail: string | null }[]>()
-    for (const user of directory?.members ?? fallback) {
+    for (const user of directory?.members ?? fallback ?? []) {
       if (excluded.includes(user.userId) || !user.displayName.toLocaleLowerCase('ko').includes(term)) continue
       const profile = user.profile
       const name = path(profile?.organizationId ?? null)
@@ -95,10 +103,10 @@ function MemberPicker({ directory, excluded, selected, update, disabled }: {
     }
     return Array.from(grouped).sort(([a], [b]) => a.localeCompare(b, 'ko'))
   }, [directory, excluded, fallback, query])
-  const people = directory?.members ?? fallback
+  const people = directory?.members ?? fallback ?? []
+  const loading = !directory && !fallback && !error
   return <>
-    <label htmlFor={label}>참여자 검색</label>
-    <input id={label} value={query} onChange={(event) => setQuery(event.target.value)} />
+    <SearchField label="참여자 검색" value={query} onChange={setQuery} />
     <div className="group-picker">
       {groups.map(([organization, users]) => <fieldset key={organization} disabled={disabled}>
         <legend>{organization}</legend>
@@ -108,7 +116,10 @@ function MemberPicker({ directory, excluded, selected, update, disabled }: {
           } /> <span>{displayName}{detail && <small> · {detail}</small>}</span>
         </label>)}
       </fieldset>)}
-      {!groups.length && <p className="empty">{error || '선택할 참여자가 없습니다.'}</p>}
+      {!directory && error && <p className="error" role="alert">{error}</p>}
+      {loading && <p className="empty" role="status">참여자를 불러오는 중입니다.</p>}
+      {!loading && (!error || directory) && !groups.length &&
+        <p className="empty" role="status">{query.trim() ? '검색 결과가 없습니다.' : '선택할 참여자가 없습니다.'}</p>}
     </div>
     {selected.length > 0 && <div className="group-selected" aria-label="선택한 참여자">
       {selected.map((id) => <button type="button" key={id} disabled={disabled}
@@ -155,68 +166,110 @@ export function RoomCreate({ close, directory, peer, open }: {
   </Modal>
 }
 
-export function RoomMembers({ room, members, directory, close, startGroup }: {
+export function RoomMembers({ room, members, startGroup }: {
   room?: Room
   members: Member[]
-  directory: DirectorySnapshot | null
-  close: () => void
   startGroup: (peer: Member) => void
 }) {
   const ownId = useChat((state) => state.user?.id)
   const online = useChat((state) => state.online)
-  const [mode, setMode] = useState<'members' | 'invite' | 'rename' | 'leave'>('members')
-  const [name, setName] = useState(room?.name ?? '')
-  const [selected, setSelected] = useState<string[]>([])
-  const action = useRoomAction(close)
-  const group = room?.kind === 'group'
   const peer = room?.kind === 'direct' && !room.selfChat && !room.archived
     ? members.find((member) => member.id !== ownId)
     : undefined
-  const owner = members.some((member) => member.id === ownId && member.roomRole === 'owner')
-  function submit(event: FormEvent) {
+  return <>
+    <div className="group-picker">{members.map((member) => <div className="person" key={member.id}>
+      <Avatar member={member} presence={Boolean(room)} /><b>{member.name}</b>
+      {member.id === ownId && <small>나</small>}
+      {room?.kind === 'group' && member.roomRole === 'owner' && <small>방장</small>}
+    </div>)}
+      {!members.length && <p role="status">참여자를 불러오는 중입니다.</p>}
+    </div>
+    {peer && <button type="button" className="primary" disabled={!online}
+      onClick={() => startGroup(peer)}>새 그룹 대화</button>}
+  </>
+}
+
+export function RoomInvite({ room, members, directory, attempts, close, invited }: {
+  room: Room
+  members: Member[]
+  directory: DirectorySnapshot | null
+  attempts: RoomAttempts
+  close: () => void
+  invited: () => void
+}) {
+  const online = useChat((state) => state.online)
+  const key = 'invite:' + room.id
+  const saved = attempts.get(key)
+  const [selected, setSelected] = useState<string[]>(() => {
+    const ids = saved?.kind === 'room.members.set' ? saved.data.addUserIds : null
+    return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []
+  })
+  const inviteForm = useRef<HTMLFormElement>(null)
+  const action = useRoomAction(invited, attempts, key)
+  useEffect(() => {
+    inviteForm.current?.querySelector('input')?.focus({ preventScroll: true })
+  }, [])
+  return <form ref={inviteForm} className="native-dialog" onSubmit={(event) => {
     event.preventDefault()
-    if (!room || !online || action.attempt || mode === 'members') return
-    if (mode === 'invite' && selected.length)
+    if (online && !action.attempt && selected.length)
       void action.run(trackedCommand(room.id, 'room.members.set', { addUserIds: selected, removeUserIds: [] }))
-    if (mode === 'rename' && name.trim())
-      void action.run(trackedCommand(room.id, 'room.rename', { name: name.trim() }))
-    if (mode === 'leave')
-      void action.run(trackedCommand(room.id, 'room.leave', {}))
-  }
-  return <Modal title={mode === 'members' ? '대화 참여자 · ' + members.length
-    : mode === 'invite' ? '멤버 초대' : mode === 'rename' ? '대화방 이름 변경' : '대화방 나가기'}
-    close={() => { if (!action.busy) close() }}>
-    <form className="native-dialog" onSubmit={submit}>
-      {mode === 'members' && <>
-        <div className="group-picker">{members.map((member) => <div className="person" key={member.id}>
-          <Avatar member={member} /><b>{member.name}</b>
-          {member.id === ownId && <small>나</small>}
-          {group && member.roomRole === 'owner' && <small>방장</small>}
-        </div>)}</div>
-        {group && <div className="group-actions">
-          {owner && !room?.archived && <>
-            <button type="button" className="primary" disabled={!online} onClick={() => setMode('invite')}>멤버 초대</button>
-            <button type="button" className="secondary" disabled={!online} onClick={() => setMode('rename')}>이름 변경</button>
-          </>}
-          <button type="button" className="secondary" disabled={!online} onClick={() => setMode('leave')}>대화방 나가기</button>
-        </div>}
-        {peer && <button type="button" className="primary" disabled={!online}
-          onClick={() => startGroup(peer)}>새 그룹 대화</button>}
-      </>}
-      {mode === 'invite' && <>
-        <p>새 참여자는 이 방의 기존 대화 기록을 볼 수 있습니다.</p>
-        <MemberPicker directory={directory} excluded={members.map((member) => member.id)}
-          selected={selected} update={setSelected} disabled={Boolean(action.attempt)} />
-      </>}
-      {mode === 'rename' && <label>방 이름<input required maxLength={80} value={name}
-        disabled={Boolean(action.attempt)} onChange={(event) => setName(event.target.value)} /></label>}
-      {mode === 'leave' && <p>‘{room?.name}’에서 나가시겠습니까?</p>}
+  }}>
+    <p>새 참여자는 이 방의 기존 대화 기록을 볼 수 있습니다.</p>
+    <MemberPicker directory={directory} excluded={members.map((member) => member.id)}
+      selected={selected} update={setSelected} disabled={Boolean(action.attempt)} />
+    <ActionStatus action={action} online={online} />
+    {!action.attempt && <div className="group-actions">
+      <button className="primary" disabled={!online || !selected.length}>초대</button>
+      <button type="button" className="secondary" onClick={close}>취소</button>
+    </div>}
+  </form>
+}
+
+export function RoomLeave({ room, attempts, close }: { room: Room; attempts: RoomAttempts; close: () => void }) {
+  const online = useChat((state) => state.online)
+  const action = useRoomAction(close, attempts, 'leave:' + room.id)
+  return <Modal title="대화방 나가기" close={close}>
+    <form className="native-dialog" onSubmit={(event) => {
+      event.preventDefault()
+      if (online && !action.attempt) void action.run(trackedCommand(room.id, 'room.leave', {}))
+    }}>
+      <p>‘{room.name}’에서 나가시겠습니까?</p>
       <ActionStatus action={action} online={online} />
-      {mode !== 'members' && !action.attempt && <div className="group-actions">
-        <button className="primary" disabled={!online || (mode === 'invite' && !selected.length)
-          || (mode === 'rename' && !name.trim())}>{mode === 'invite' ? '초대' : mode === 'rename' ? '저장' : '나가기'}</button>
-        <button type="button" className="secondary" onClick={() => setMode('members')}>취소</button>
+      {!action.attempt && <div className="group-actions">
+        <button className="primary" disabled={!online}>나가기</button>
+        <button type="button" className="secondary" onClick={close}>취소</button>
       </div>}
     </form>
   </Modal>
+}
+
+export function RoomNameEditor({ room, attempts, close }: { room: Room; attempts: RoomAttempts; close: () => void }) {
+  const key = 'name:' + room.id
+  const pending = attempts.get(key)
+  const [name, setName] = useState(pending?.kind === 'room.rename' && typeof pending.data.name === 'string'
+    ? pending.data.name : room.name)
+  const action = useRoomAction(close, attempts, key)
+  const online = useChat((state) => state.online)
+  const input = useRef<HTMLInputElement>(null)
+  const composing = useRef(false)
+  useEffect(() => { input.current?.focus({ preventScroll: true }) }, [])
+  const canSave = online && !action.attempt && Boolean(name.trim()) && name.trim() !== room.name
+  return <form className="room-name-editor" onSubmit={(event) => {
+    event.preventDefault()
+    if (canSave && !composing.current) void action.run(trackedCommand(room.id, 'room.rename', { name: name.trim() }))
+  }} onKeyDown={(event) => {
+    if (event.key === 'Escape' && !event.nativeEvent.isComposing && !composing.current && !action.attempt) {
+      event.stopPropagation()
+      close()
+    }
+  }}>
+    <input ref={input} aria-label="방 이름" value={name} maxLength={80} readOnly={Boolean(action.attempt)}
+      onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }}
+      onChange={(event) => setName(event.target.value)} />
+    {!action.attempt && <div className="group-actions">
+      <button className="primary" disabled={!canSave}>저장</button>
+      <button type="button" className="secondary" onClick={close}>취소</button>
+    </div>}
+    <ActionStatus action={action} online={online} />
+  </form>
 }

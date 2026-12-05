@@ -1,8 +1,7 @@
-import { memo, useMemo, useState, type Ref } from 'react'
-import { ChevronDown, ChevronRight, Info, Search, X } from 'lucide-react'
-import { Modal } from '../ui'
-import { Avatar } from './Avatar'
-import { useChat } from './store'
+import { memo, useMemo, useState, type RefObject } from 'react'
+import { ChevronDown, ChevronRight, Info } from 'lucide-react'
+import { IconButton, Modal, SearchField } from '../ui'
+import { Avatar, Presence } from './Avatar'
 import './MemberDirectory.css'
 
 export type DirectoryMember = {
@@ -37,19 +36,10 @@ type Props = {
   selfId?: string
   selectedUserId?: string | null
   onSelect: (member: DirectoryMember) => void
-  searchRef?: Ref<HTMLInputElement>
+  searchRef?: RefObject<HTMLInputElement | null>
 }
 
 const nameOrder = new Intl.Collator('ko')
-
-function Presence({ userId, label = false }: { userId: string; label?: boolean }) {
-  const online = useChat((state) => state.onlineUsers.has(userId))
-  const status = online ? '온라인' : '오프라인'
-  return <span className="directory-presence" title={status} role={label ? undefined : 'img'} aria-label={status}>
-    <i className={online ? 'connected' : undefined} aria-hidden="true" />
-    {label && status}
-  </span>
-}
 
 export const MemberDirectory = memo(function MemberDirectory({
   directory, status, selfId, selectedUserId, onSelect, searchRef,
@@ -104,15 +94,14 @@ export const MemberDirectory = memo(function MemberDirectory({
         title={member.userId === selfId ? '나와 대화하기' : undefined}
         onClick={() => onSelect(member)}
       >
-        <Avatar member={{ id: member.userId, name: member.displayName }} />
+        <Avatar member={{ id: member.userId, name: member.displayName }} presence />
         <span className="directory-person-label">
           <strong>{member.displayName}{member.userId === selfId ? ' (나)' : ''}</strong>
           <small>{[showOrganization ? orgName(member) : null, member.profile.jobGrade].filter(Boolean).join(' · ')}</small>
         </span>
-        <Presence userId={member.userId} />
       </button>
-      <button type="button" className="icon directory-profile" aria-label={member.displayName + ' 프로필'}
-        title="프로필 보기" onClick={() => setProfileId(member.userId)}><Info size={15} /></button>
+      <IconButton className="icon directory-profile" label={member.displayName + ' 프로필'}
+        title="프로필 보기" onClick={() => setProfileId(member.userId)}><Info size={15} /></IconButton>
     </li>
   )
   function renderBranch(org: Organization) {
@@ -139,13 +128,7 @@ export const MemberDirectory = memo(function MemberDirectory({
   }
   return (
     <>
-      <label className="room-search">
-        <Search size={15} />
-        <input ref={searchRef} aria-label="멤버 검색" placeholder="멤버 검색" value={query}
-          onChange={(event) => setQuery(event.target.value)} />
-        {query && <button type="button" className="clear" aria-label="멤버 검색 지우기"
-          onClick={() => setQuery('')}><X size={13} /></button>}
-      </label>
+      <SearchField label="멤버 검색" value={query} onChange={setQuery} inputRef={searchRef} />
       <div className="room-groups">
         {status === 'loading' && <p className="empty" role="status">조직도를 불러오는 중입니다.</p>}
         {status === 'unavailable' && <p className="empty">조직도 정보를 불러오지 못했습니다.</p>}
@@ -164,7 +147,7 @@ export const MemberDirectory = memo(function MemberDirectory({
         )}
       </div>
       {profile && <Modal title={profile.displayName} close={() => setProfileId(null)}>
-        <div className="person"><Avatar member={{ id: profile.userId, name: profile.displayName }} />
+        <div className="person"><Avatar member={{ id: profile.userId, name: profile.displayName }} presence />
           <b>{profile.displayName}</b>
           <Presence userId={profile.userId} label />
         </div>

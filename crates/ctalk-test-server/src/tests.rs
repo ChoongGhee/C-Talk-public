@@ -87,6 +87,87 @@ async fn live_notices_follow_commit_and_do_not_repeat() {
 }
 
 #[tokio::test]
+async fn tracked_poll_vote_recovers_a_rejected_receipt_after_lost_ack() {
+    use ctalk_protocol::{Command, CommandBody, Outcome, PollOptionView};
+
+    let (server, api) = fixture(settings()).await;
+    let alice = manager(api);
+    alice
+        .sign_in("alice".into(), "ctalk-test".into())
+        .await
+        .unwrap();
+    expect_phase(&mut alice.subscribe(), Phase::Ready).await;
+    let room = synthetic_id(10);
+    let poll = Uuid::new_v4();
+    alice
+        .command(
+            Some(room),
+            CommandBody::PollCreate {
+                message_id: poll,
+                title: "Tracked vote".into(),
+                options: vec![
+                    PollOptionView {
+                        option_id: Uuid::new_v4(),
+                        label: "A".into(),
+                    },
+                    PollOptionView {
+                        option_id: Uuid::new_v4(),
+                        label: "B".into(),
+                    },
+                ],
+            },
+        )
+        .await
+        .unwrap();
+    wait_message(&alice, room, poll, |message| message.poll.is_some()).await;
+
+    let vote = Command {
+        command_id: Uuid::new_v4(),
+        room_id: Some(room),
+        body: CommandBody::PollVote {
+            message_id: poll,
+            option_id: Some(Uuid::new_v4()),
+        },
+    };
+    server
+        .state
+        .fixture
+        .drop_next_ack
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let receipt = alice
+        .tracked_command(vote.clone(), false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.outcome, Outcome::Rejected);
+    assert_eq!(receipt.command_id, vote.command_id);
+    let pending = alice
+        .pending(room)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.command.command_id == vote.command_id)
+        .unwrap();
+    assert_eq!(pending.delivery, ctalk_client::Delivery::Failed);
+    let retried = alice.tracked_command(vote, true).await.unwrap().unwrap();
+    assert_eq!(
+        (retried.command_id, retried.outcome),
+        (receipt.command_id, receipt.outcome)
+    );
+    assert!(alice
+        .message(room, poll)
+        .await
+        .unwrap()
+        .unwrap()
+        .poll
+        .unwrap()
+        .votes
+        .is_empty());
+    alice.logout().await.unwrap();
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn applies_messaging_commands_and_recovers_a_lost_ack_without_replay() {
     use ctalk_protocol::{CommandBody as C, MentionView, Outcome, PollOptionView, RoomKind, Seq};
     let (server, api) = fixture(settings()).await;

@@ -46,7 +46,6 @@ export type PollSnapshot = {
   closed: boolean
   canVote: boolean
   canClose: boolean
-  ownDelivery: 'pending' | 'failed' | null
 }
 export type Notice = {
   eventId: string
@@ -58,7 +57,6 @@ export type Notice = {
 export type ReactionSummary = {
   reaction: string
   members: Member[]
-  ownDelivery: 'pending' | 'failed' | null
 }
 export type Session = {
   user: Member | null
@@ -77,6 +75,7 @@ export type NetworkUpdate = {
     cacheRevision: number
     directoryRevision: number
     onlineUserIds?: string[]
+    awayUserIds?: string[]
   } | null
 }
 type Page = { items: Message[]; before: number | string | null; after?: string | null }
@@ -109,14 +108,14 @@ export const messenger = {
     native ? nativeChat.reactions(roomId,id) : invoke<ReactionSummary[]>('get_reactions', { roomId, id }),
   toggleReaction: (roomId: string, id: string, reaction: string) =>
     native ? nativeChat.toggle(roomId,id,reaction) : invoke<string>('toggle_reaction', { roomId, id, reaction }),
-  createPoll: (roomId: string, title: string, options: string[]) =>
-    native ? nativeChat.createPoll(roomId,title,options) : invoke<Message>('create_poll', { roomId, title, options }),
+  createRelayPoll: (roomId: string, title: string, options: string[]) =>
+    invoke<Message>('create_poll', { roomId, title, options }),
   poll: (roomId: string, id: string) =>
     native ? nativeChat.poll(roomId,id) : invoke<PollSnapshot>('get_poll', { roomId, id }),
   vote: (roomId: string, id: string, optionId: string | null) =>
-    native ? nativeChat.command(roomId,'poll.vote',{ messageId:id, optionId }).then((entry) => entry.command.commandId) : invoke<string>('vote_poll', { roomId, id, optionId }),
+    native ? nativeChat.vote(roomId, id, optionId) : invoke<string>('vote_poll', { roomId, id, optionId }),
   closePoll: (roomId: string, id: string) =>
-    native ? nativeChat.command(roomId,'poll.close',{ messageId:id }).then((entry) => entry.command.commandId) : invoke<string>('close_poll', { roomId, id }),
+    native ? nativeChat.closePoll(roomId, id) : invoke<string>('close_poll', { roomId, id }),
   send: (
     roomId: string,
     text: string,

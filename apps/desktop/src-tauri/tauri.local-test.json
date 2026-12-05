@@ -1,0 +1,12 @@
+{
+  "identifier": "org.ctalk.local-test",
+  "build": {
+    "beforeBuildCommand": "pnpm build"
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "endpoints": []
+    }
+  }
+}

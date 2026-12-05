@@ -1,26 +1,30 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
-  Activity,
+  Bot,
   Download,
+  LogOut,
+  Pencil,
   Search,
-  Settings2,
+  Settings,
+  UserRoundPlus,
   Users,
+  X,
 } from 'lucide-react'
-import { DiagnosticsButton, Modal } from '../ui'
+import { IconButton } from '../ui'
 import { messenger, errorMessage, type Member, type NetworkUpdate } from './bridge'
-import { Avatar } from './Avatar'
+import { Avatar, Presence } from './Avatar'
 import { useChat } from './store'
 import { Timeline } from './Timeline'
 import { Composer } from './Composer'
-import { QuickReactionsSettings } from './reactions'
 import { ConnectionPanel } from './ConnectionPanel'
 import { trace } from '../diagnostics'
 import { MessageSearch } from './NativeDialogs'
-import { RoomCreate, RoomMembers } from './GroupDialog'
-import { DesktopSettings } from './DesktopSettings'
+import { RoomCreate, RoomInvite, RoomLeave, RoomMembers, RoomNameEditor } from './GroupDialog'
+import { SettingsView } from './SettingsView'
 import { MemberDirectory, type DirectoryMember, type DirectorySnapshot } from './MemberDirectory'
 import { RoomIcon, RoomList } from './RoomList'
-import { nativeChat, type RoomPreview } from './nativeChat'
+import { RoomPanel, roomPanelId, type RoomTool } from './RoomPanel'
+import { nativeChat, type RoomPreview, type TrackedCommand } from './nativeChat'
 import { HistoryExport, HistoryImport } from './HistoryDialogs'
 
 const sidebarTabs = [{ id: 'rooms', label: '채팅방' }, { id: 'members', label: '멤버' }] as const
@@ -45,19 +49,37 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
   const revision = network?.snapshot?.cacheRevision
   const directoryRevision = network?.snapshot?.directoryRevision
   const room = rooms.find((item) => item.id === roomId)
+  const group = native && room?.kind === 'group' ? room : null
+  const canManageRoom = Boolean(group && !group.archived
+    && members.some((member) => member.id === user?.id && member.roomRole === 'owner'))
   const [tab, setTab] = useState<SidebarTab>('rooms')
   const [directory, setDirectory] = useState<DirectorySnapshot | null>(null)
   const [directoryRead, setDirectoryRead] = useState(false)
   const [previews, setPreviews] = useState<Record<string, RoomPreview>>({})
   const previewsRef = useRef(previews)
   const hasPeer = Boolean(peer && !roomId)
-  const memberId = peer?.member.userId ?? (room?.selfChat ? user?.id : room && previews[room.id]?.peerUserId) ?? null
+  const memberId = peer?.member.userId ?? (room?.selfChat ? user?.id
+    : room?.kind === 'direct' ? previews[room.id]?.peerUserId ?? members.find((member) => member.id !== user?.id)?.id
+      : null) ?? null
   const selfConversation = room?.selfChat || Boolean(peer && peer.member.userId === user?.id)
+  const roomTitle = selfConversation ? '나와 대화하기'
+    : peer?.member.displayName ?? (room ? previews[room.id]?.peerName ?? room.name : '대화방')
   const composerKey = peer ? 'peer:' + peer.member.userId : roomId
+  const [commandResponse, setCommandResponse] = useState<{ conversation: string; content: ReactNode } | null>(null)
   const canImport = native && network?.snapshot?.user?.role === 'ADMIN'
-  const [panel, setPanel] = useState<'members' | 'settings' | 'create' | 'import' | 'export' | null>(null)
-  const [searchRoom, setSearchRoom] = useState<string | null>(null)
-  const openRoomSearch = room && native && online ? () => setSearchRoom(room.id) : undefined
+  const [panel, setPanel] = useState<'create' | 'import' | 'export' | null>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const settingsButton = useRef<HTMLButtonElement>(null)
+  const [loggingOut, setLoggingOut] = useState(false)
+  const [logoutError, setLogoutError] = useState('')
+  const [roomTool, setRoomTool] = useState<{ roomId: string; kind: RoomTool } | null>(null)
+  const activeTool = room && roomTool?.roomId === room.id && (roomTool.kind !== 'invite' || canManageRoom)
+    ? roomTool.kind : null
+  const [renaming, setRenaming] = useState<{ roomId: string; trigger: HTMLButtonElement } | null>(null)
+  const [leaving, setLeaving] = useState<{ roomId: string; trigger: HTMLButtonElement } | null>(null)
+  const roomAttempts = useRef(new Map<string, TrackedCommand>())
+  const toolElement = useRef<HTMLElement>(null)
+  const toolTrigger = useRef<HTMLElement | null>(null)
   const [pendingRoom, setPendingRoom] = useState<string | null>(null)
   const [groupPeer, setGroupPeer] = useState<Member>()
   const [width, setWidth] = useState(264)
@@ -79,10 +101,15 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
     trace('room_mounted')
     return () => trace('view_unmounted')
   }, [visibleRoomId])
+  useEffect(() => {
+    setCommandResponse((current) => current?.conversation === composerKey ? current : null)
+  }, [composerKey])
   const selectRoom = useCallback((id: string) => {
     trace('room_selected')
+    setSettingsOpen(false)
+    if (settingsOpen && id === useChat.getState().roomId) return
     void useChat.getState().select(id)
-  }, [])
+  }, [settingsOpen])
   useEffect(() => {
     if (!pendingRoom || !rooms.some((item) => item.id === pendingRoom)) return
     setPendingRoom(null)
@@ -90,10 +117,46 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
     selectRoom(pendingRoom)
   }, [pendingRoom, rooms, selectRoom])
   useEffect(() => {
-    if (searchRoom && searchRoom !== roomId) setSearchRoom(null)
-  }, [roomId, searchRoom])
+    setRoomTool((current) => current?.roomId === roomId ? current : null)
+    setRenaming((current) => current?.roomId === roomId ? current : null)
+    setLeaving((current) => current?.roomId === roomId ? current : null)
+  }, [roomId])
+  function closeRoomTool(restoreFocus = true) {
+    if (roomId !== useChat.getState().roomId) return
+    const hadFocus = toolElement.current?.contains(document.activeElement)
+    setRoomTool((current) => current?.roomId === roomId ? null : current)
+    if (restoreFocus && hadFocus) toolTrigger.current?.focus({ preventScroll: true })
+  }
+  function openRoomTool(kind: RoomTool, trigger?: HTMLElement) {
+    if (!room) return
+    if (trigger && activeTool === kind) {
+      closeRoomTool()
+      return
+    }
+    if (activeTool === kind) {
+      toolElement.current?.querySelector('input')?.focus({ preventScroll: true })
+      return
+    }
+    toolTrigger.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
+    setRoomTool({ roomId: room.id, kind })
+  }
+  const openRoomSearch = room && native && online ? () => openRoomTool('search') : undefined
+  function closeRename() {
+    setRenaming((current) => current?.roomId === roomId ? null : current)
+    if (renaming?.roomId === roomId && renaming.trigger.isConnected
+      && document.activeElement?.closest('.room-name-editor')) renaming.trigger.focus({ preventScroll: true })
+  }
+  function closeLeave() {
+    if (leaving?.roomId !== roomId) return
+    const { trigger } = leaving
+    setLeaving(null)
+    requestAnimationFrame(() => {
+      if (useChat.getState().roomId === roomId && trigger.isConnected) trigger.focus({ preventScroll: true })
+    })
+  }
   const selectMember = useCallback((member: DirectoryMember) => {
     trace('room_selected')
+    setSettingsOpen(false)
     const cached = Object.values(previewsRef.current).find((item) => item.peerUserId === member.userId)
     void useChat.getState().selectPeer(member, cached?.roomId)
   }, [])
@@ -154,8 +217,25 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
   }, [tab])
 
   useEffect(() => {
-    if (!user) setPanel(null)
+    if (!user) {
+      setPanel(null)
+      setSettingsOpen(false)
+    }
   }, [user?.id])
+
+  function returnToChat() {
+    setSettingsOpen(false)
+    settingsButton.current?.focus({ preventScroll: true })
+  }
+
+  async function logout() {
+    if (loggingOut) return
+    setLoggingOut(true)
+    setLogoutError('')
+    try { await messenger.logout() }
+    catch (cause) { setLogoutError(errorMessage(cause)) }
+    finally { setLoggingOut(false) }
+  }
 
   const limit = (value: number) =>
     Math.max(195, Math.min(365, window.innerWidth - 500, value))
@@ -198,12 +278,21 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
           <MemberDirectory directory={directory} status={directory ? 'ready' : directoryRead && online ? 'unavailable' : 'loading'}
             selfId={user?.id} selectedUserId={memberId} onSelect={selectMember} searchRef={memberSearch} />
         </div>}
-        <button className="side-footer" aria-label="환경설정" title="환경설정"
-          onClick={() => { trace('menu_selected'); setPanel('settings') }}>
-          <span className={'online-dot ' + (online ? '' : 'offline')} />
-          <span role={native ? 'status' : undefined}>{online ? '연결됨' : '연결 대기'}</span>
-          <Settings2 size={15} />
-        </button>
+        <footer className="side-footer">
+          <div className="side-footer-actions">
+            <span className={'online-dot ' + (online ? '' : 'offline')} />
+            <span className="side-connection" role={native ? 'status' : undefined}>{online ? '연결됨' : '연결 대기'}</span>
+            <IconButton ref={settingsButton} label="환경설정" aria-pressed={settingsOpen}
+              onClick={() => {
+                trace('menu_selected')
+                if (settingsOpen) returnToChat()
+                else setSettingsOpen(true)
+              }}><Settings /></IconButton>
+            {native && <IconButton label="로그아웃" disabled={loggingOut} aria-busy={loggingOut}
+              onClick={() => void logout()}><LogOut /></IconButton>}
+          </div>
+          {logoutError && <p className="error" role="alert">{logoutError}</p>}
+        </footer>
       </aside>
       <div
         className="splitter"
@@ -231,7 +320,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
           }
         }}
       />
-      <section className="conversation">
+      <section className="conversation" inert={settingsOpen}>
         {notice && (
           <aside
             className="local-notice"
@@ -253,36 +342,46 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
         )}
         {composerKey && (
           <header className="room-head">
-            {peer ? <Avatar member={{ id: peer.member.userId, name: peer.member.displayName }} />
+            {memberId ? <Avatar member={{ id: memberId, name: memberId === user?.id ? user.name : roomTitle }} presence={native} />
               : room && <RoomIcon room={room} />}
             <div className="head-titles">
-              <h2>{selfConversation ? '나와 대화하기'
-                : peer?.member.displayName ?? (room ? previews[room.id]?.peerName ?? room.name : '대화방')}</h2>
-              <p>{room?.description ?? (peer ? '개인 대화' : '')}</p>
+              {room && canManageRoom && renaming?.roomId === room.id
+                ? <RoomNameEditor key={room.id} room={room} attempts={roomAttempts.current} close={closeRename} />
+                : <>
+                  <h2>{roomTitle}</h2>
+                  <p>{room?.description ?? (peer ? '개인 대화' : '')}
+                    {native && memberId && <> · <Presence userId={memberId} label /></>}</p>
+                </>}
             </div>
+            {canManageRoom && <IconButton label="이름 변경" disabled={!online}
+              aria-expanded={renaming?.roomId === roomId}
+              onClick={(event) => setRenaming({ roomId, trigger: event.currentTarget })}><Pencil size={16} /></IconButton>}
             {room && native && (
-              <button className="icon" title="메시지 검색" aria-label="메시지 검색" disabled={!openRoomSearch}
-                onClick={openRoomSearch}><Search size={17} /></button>
+              <IconButton label="메시지 검색" disabled={!openRoomSearch}
+                aria-expanded={activeTool === 'search'} aria-controls={roomPanelId}
+                onClick={(event) => openRoomTool('search', event.currentTarget)}><Search size={17} /></IconButton>
             )}
             {room && native && (
-              <button className="icon" title="대화 이력 내보내기" aria-label="대화 이력 내보내기" disabled={!online}
-                onClick={() => setPanel('export')}><Download size={17} /></button>
+              <IconButton label="대화 이력 내보내기" disabled={!online}
+                onClick={() => setPanel('export')}><Download size={17} /></IconButton>
             )}
-            {room && <button
-              className="members"
-              title="참여자 보기"
-              aria-label="참여자 보기"
-              disabled={native && !members.length}
-              onClick={() => setPanel('members')}
-            >
-              <span className="stack">
-                {members.slice(0, 3).map((member) => (
-                  <Avatar member={member} key={member.id} />
-                ))}
-              </span>
-              <Users size={15} />
-              {native ? members.length : room.memberCount}
-            </button>}
+            {room && <div className="room-members-actions">
+              <button type="button" className="members" title="참여자 보기" aria-label="참여자 보기"
+                aria-expanded={activeTool === 'members'} aria-controls={roomPanelId}
+                onClick={(event) => openRoomTool('members', event.currentTarget)}>
+                <span className="stack">
+                  {members.slice(0, 3).map((member) => <Avatar member={member} key={member.id} />)}
+                </span>
+                <Users size={15} />
+                {native ? members.length : room.memberCount}
+              </button>
+              {canManageRoom && <IconButton label="멤버 초대" disabled={!online}
+                aria-expanded={activeTool === 'invite'} aria-controls={roomPanelId}
+                onClick={(event) => openRoomTool('invite', event.currentTarget)}><UserRoundPlus size={17} /></IconButton>}
+            </div>}
+            {group && <IconButton className="icon room-leave" label="대화방 나가기" disabled={!online}
+              aria-haspopup="dialog"
+              onClick={(event) => setLeaving({ roomId: group.id, trigger: event.currentTarget })}><LogOut size={17} /></IconButton>}
           </header>
         )}
         {error && (
@@ -290,50 +389,61 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
             {error}
           </p>
         )}
-        {room ? <Timeline key={generation} /> : roomId ? (
-          <p className="empty timeline-empty timeline" role="status">대화방을 동기화하는 중입니다.</p>
-        ) : peer ? (
-          <div className="empty timeline-empty timeline">
-            {peer.phase === 'error' ? <div>
-              <p role="alert">{peer.error}</p>
-              <button type="button" disabled={!online} onClick={() => selectMember(peer.member)}>다시 확인</button>
-            </div> : <p role="status">{peer.phase === 'syncing' ? '대화방을 동기화하는 중입니다.'
-              : peer.phase === 'checking' ? '대화방을 확인하는 중입니다.' : '아직 대화 기록이 없습니다.'}</p>}
-          </div>
-        ) : <p className="empty timeline-empty timeline">
-          {online ? '대화방이나 멤버를 선택하세요.' : '대화방을 불러오는 중입니다.'}
-        </p>}
-        {composerKey && <Composer key={composerKey} room={room} onSearch={openRoomSearch} />}
-      </section>
-      {panel === 'members' && <RoomMembers key={room?.id} room={native ? room : undefined}
-        members={members} directory={directory} close={() => setPanel(null)}
-        startGroup={(member) => { setGroupPeer(member); setPanel('create') }} />}
-      {panel === 'settings' && (
-        <Modal title="C:Talk 설정" close={() => setPanel(null)}>
-          <div className="settings-meta">
-            <Activity size={17} />
-            {online ? '연결됨' : '연결 대기'}
-          </div>
-          <QuickReactionsSettings />
-          {native && <DesktopSettings key={room?.id ?? ''} roomId={room?.id} />}
-          <DiagnosticsButton />
-          {canImport && <button type="button" disabled={!online} onClick={() => setPanel('import')}>대화 이력 가져오기</button>}
-          {user && (
-            <div className="person">
-              <Avatar member={user} />
-              <b>{user.name}</b>
-              <small>계정 {user.id.toUpperCase()}</small>
+        <div className={'room-body' + (activeTool ? ' has-tool' : '')}>
+          <div className="room-history">
+            {room ? <Timeline key={generation} tool={activeTool} /> : roomId ? (
+              <p className="empty timeline-empty timeline" role="status">대화방을 동기화하는 중입니다.</p>
+            ) : peer ? (
+              <div className="empty timeline-empty timeline">
+                {peer.phase === 'error' ? <div>
+                  <p role="alert">{peer.error}</p>
+                  <button type="button" disabled={!online} onClick={() => selectMember(peer.member)}>다시 확인</button>
+                </div> : <p role="status">{peer.phase === 'syncing' ? '대화방을 동기화하는 중입니다.'
+                  : peer.phase === 'checking' ? '대화방을 확인하는 중입니다.' : '아직 대화 기록이 없습니다.'}</p>}
+              </div>
+            ) : <p className="empty timeline-empty timeline">
+              {online ? '대화방이나 멤버를 선택하세요.' : '대화방을 불러오는 중입니다.'}
+            </p>}
+            <div className="command-output" aria-live="polite" aria-atomic="true">
+              {composerKey && commandResponse?.conversation === composerKey && (
+                <aside className="command-response" aria-label="C:Talk 봇">
+                  <span className="command-avatar" aria-hidden="true"><Bot size={17} /></span>
+                  <div className="command-response-content">
+                    <header>
+                      <b>C:Talk 봇</b>
+                      <small className="muted">나에게만 표시</small>
+                      <IconButton label="명령 안내 닫기" onClick={() => setCommandResponse(null)}><X size={14} /></IconButton>
+                    </header>
+                    {commandResponse.content}
+                  </div>
+                </aside>
+              )}
             </div>
-          )}
-          {native && <button className="primary" onClick={() => {
-            void messenger.logout().catch((cause) => useChat.setState({ error: errorMessage(cause) }))
-          }}>로그아웃</button>}
-        </Modal>
-      )}
+          </div>
+          {room && activeTool && <RoomPanel key={activeTool} panelRef={toolElement} close={() => closeRoomTool()}
+            title={activeTool === 'members' ? '대화 참여자 · ' + members.length
+              : activeTool === 'invite' ? '멤버 초대' : '대화방에서 메시지 검색'}>
+            {activeTool === 'members'
+              ? <RoomMembers key={room.id} room={native ? room : undefined} members={members}
+                  startGroup={(member) => { closeRoomTool(false); setGroupPeer(member); setPanel('create') }} />
+              : activeTool === 'invite'
+                ? <RoomInvite key={room.id} room={room} members={members} directory={directory}
+                  attempts={roomAttempts.current} close={() => closeRoomTool()}
+                  invited={() => setRoomTool((current) => current?.roomId === room.id && current.kind === 'invite'
+                    ? { roomId: room.id, kind: 'members' } : current)} />
+                : <MessageSearch key={room.id} roomId={room.id} directory={directory}
+                  close={() => closeRoomTool(false)} />}
+          </RoomPanel>}
+        </div>
+        {composerKey && <Composer key={composerKey} room={room} onSearch={openRoomSearch} directory={directory}
+          onCommandResponse={(content) => setCommandResponse({ conversation: composerKey, content })} />}
+      </section>
+      {settingsOpen && <SettingsView user={user} native={native} roomId={room?.id} close={returnToChat}
+        importHistory={canImport ? () => setPanel('import') : undefined} online={online} />}
+      {group && leaving?.roomId === group.id && <RoomLeave key={group.id} room={group}
+        attempts={roomAttempts.current} close={closeLeave} />}
       {native && panel === 'create' && <RoomCreate directory={directory} peer={groupPeer}
         open={setPendingRoom} close={() => setPanel(null)} />}
-      {native && room && searchRoom === room.id && <MessageSearch key={room.id} roomId={room.id} directory={directory}
-        close={() => setSearchRoom((current) => current === room.id ? null : current)} />}
       {canImport && panel === 'import' && <HistoryImport rooms={rooms} directory={directory} close={() => setPanel(null)}
         open={(id) => { setPendingRoom(id); setPanel(null) }} />}
       {native && room && panel === 'export' && <HistoryExport key={room.id} room={room} close={() => setPanel(null)} />}

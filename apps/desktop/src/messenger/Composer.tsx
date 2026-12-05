@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import {
   AtSign,
@@ -8,14 +8,14 @@ import {
   Smile,
   X,
 } from 'lucide-react'
-import { Modal } from '../ui'
 import { trace } from '../diagnostics'
 import { errorMessage, type Member, type Room } from './bridge'
+import type { DirectorySnapshot } from './MemberDirectory'
 import { PollComposer } from './Poll'
+import { EmojiPalette } from './reactions'
 import { noMentions, useChat } from './store'
 
-const emojis = ['👍', '❤️', '🎉', '👀', '🙌', '😊', '🚀', '✨']
-
+type TextSelection = { start: number; end: number; direction: 'forward' | 'backward' | 'none' }
 type SlashCommand = {
   name: string
   alias?: string
@@ -23,7 +23,12 @@ type SlashCommand = {
   run?: () => void
 }
 
-export function Composer({ room, onSearch }: { room?: Room; onSearch?: () => void }) {
+export function Composer({ room, onSearch, onCommandResponse, directory }: {
+  room?: Room
+  onSearch?: () => void
+  onCommandResponse: (content: ReactNode) => void
+  directory: DirectorySnapshot | null
+}) {
   const roomId = useChat((state) => state.roomId)
   const peer = useChat((state) => state.peer)
   const peerId = roomId ? '' : peer?.member.userId ?? ''
@@ -35,17 +40,26 @@ export function Composer({ room, onSearch }: { room?: Room; onSearch?: () => voi
     (state) => state.draftMentions[roomId] ?? noMentions,
   )
   const members = useChat((state) => state.members)
+  const mentionDetails = useMemo(() => {
+    const organizations = new Map(directory?.organizations.map((org) => [org.organizationId, org.name]))
+    return new Map(directory?.members.map(({ userId, profile }) => [
+      userId,
+      [organizations.get(profile.organizationId ?? ''), profile.jobGrade, profile.position]
+        .filter(Boolean).join(' · '),
+    ]))
+  }, [directory])
   const draft = useChat((state) => state.draft)
   const send = useChat((state) => state.send)
   const replyTo = useChat((state) => room ? state.replies[roomId] : undefined)
   const clearReply = useChat((state) => state.reply)
   const input = useRef<HTMLTextAreaElement>(null)
+  const emojiButton = useRef<HTMLButtonElement>(null)
+  const emojiPopover = useRef<HTMLDivElement>(null)
   const composing = useRef(false)
   const busy = useRef(false)
   const [sending, setSending] = useState(false)
-  const [smiles, setSmiles] = useState(false)
-  const [poll, setPoll] = useState(false)
-  const [help, setHelp] = useState(false)
+  const [emojiSelection, setEmojiSelection] = useState<TextSelection | null>(null)
+  const [poll, setPoll] = useState<{ commandText?: string } | null>(null)
   const [error, setError] = useState('')
   const [caret, setCaret] = useState(text.length)
   const [dismissed, setDismissed] = useState(false)
@@ -55,26 +69,21 @@ export function Composer({ room, onSearch }: { room?: Room; onSearch?: () => voi
     (range) => range.start < caret && caret <= range.end,
   )
   const match =
-    room && !dismissed &&
+    room && !poll && !emojiSelection && !dismissed &&
     !selectedRange &&
     text.slice(0, caret).match(/(?:^|\s)@([^\s@]*)$/u)
   const needle = match ? match[1].toLowerCase() : ''
   const mentionMatches = match
-    ? members.filter(
-        (member) =>
-          member.name.toLowerCase().includes(needle) ||
-          member.id.includes(needle),
-      )
+    ? members.filter((member) => member.name.toLowerCase().includes(needle))
     : []
   const commands: SlashCommand[] = [
-    { name: 'help', description: '사용 가능한 명령어 보기', run: () => setHelp(true) },
-    { name: 'poll', alias: '투표', description: '투표 만들기', run: room && canSend ? () => setPoll(true) : undefined },
+    { name: 'help', description: '사용 가능한 명령어 보기', run: showHelp },
+    { name: 'poll', alias: '투표', description: '투표 만들기', run: room && canSend ? () => openPoll(true) : undefined },
     { name: 'search', description: '현재 대화방에서 메시지 검색', run: onSearch },
   ]
   const availableCommands = commands.filter((command) => command.run)
-  const commandQuery = !dismissed && !direct?.attempt && caret === text.length
-    ? /^[ \t]*\/([\p{L}\p{N}_-]*)[ \t]*$/u.exec(text)?.[1].toLowerCase()
-    : undefined
+  const typedCommand = /^[ \t]*\/([\p{L}\p{N}_-]*)[ \t]*$/u.exec(text)?.[1].toLowerCase()
+  const commandQuery = !poll && !emojiSelection && !dismissed && !direct?.attempt && caret === text.length ? typedCommand : undefined
   const commandMatches = commandQuery === undefined ? [] : availableCommands.filter(
     ({ name, alias }) => name.startsWith(commandQuery) || alias?.startsWith(commandQuery),
   )
@@ -88,6 +97,20 @@ export function Composer({ room, onSearch }: { room?: Room; onSearch?: () => voi
     if (replyTo) input.current?.focus()
   }, [replyTo])
 
+  useEffect(() => {
+    if (!emojiSelection) return
+    function dismissOutside(event: Event) {
+      if (event.target instanceof Node && !emojiPopover.current?.contains(event.target)
+        && !emojiButton.current?.contains(event.target)) setEmojiSelection(null)
+    }
+    document.addEventListener('pointerdown', dismissOutside, true)
+    document.addEventListener('focusin', dismissOutside)
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside, true)
+      document.removeEventListener('focusin', dismissOutside)
+    }
+  }, [emojiSelection])
+
   function insert(
     value: string,
     start = input.current?.selectionStart ?? text.length,
@@ -100,7 +123,7 @@ export function Composer({ room, onSearch }: { room?: Room; onSearch?: () => voi
       : undefined
     flushSync(() => draft(roomId, next, range))
     const position = start + value.length
-    input.current?.focus()
+    input.current?.focus({ preventScroll: true })
     input.current?.setSelectionRange(position, position)
     setCaret(position)
     setCandidate(null)
@@ -112,14 +135,62 @@ export function Composer({ room, onSearch }: { room?: Room; onSearch?: () => voi
     setDismissed(true)
   }
 
+  function showHelp() {
+    onCommandResponse(<>
+      <p>사용 가능한 명령어</p>
+      <dl className="command-help-list">
+        {availableCommands.map(({ name, alias, description }) => (
+          <div key={name}>
+            <dt><code>/{name}</code>{alias && <> · <code>/{alias}</code></>}</dt>
+            <dd>{description}</dd>
+          </div>
+        ))}
+      </dl>
+    </>)
+  }
+
   function runCommand(command: SlashCommand) {
     if (!command.run || composing.current || busy.current) return
+    if (command.name === 'poll') {
+      command.run()
+      return
+    }
     if (roomId) draft(roomId, '')
     else useChat.getState().draftDirect(peerId, '')
     setCaret(0)
     setCandidate(null)
     input.current?.focus()
     command.run()
+  }
+
+  function openPoll(fromCommand = false) {
+    if (!canSend || composing.current || busy.current) return
+    setDismissed(true)
+    setCandidate(null)
+    setEmojiSelection(null)
+    setPoll({ commandText: fromCommand || typedCommand === 'poll' || typedCommand === '투표' ? text : undefined })
+  }
+
+  function closeEmoji() {
+    if (!emojiSelection) return
+    setEmojiSelection(null)
+    input.current?.focus({ preventScroll: true })
+    input.current?.setSelectionRange(emojiSelection.start, emojiSelection.end, emojiSelection.direction)
+  }
+
+  function closePoll(published = false) {
+    if (!input.current) return
+    if (published && room) {
+      const state = useChat.getState()
+      if (poll?.commandText !== undefined && state.drafts[room.id] === poll.commandText) {
+        draft(room.id, '')
+        setCaret(0)
+      }
+      if (state.roomId === room.id && state.historical)
+        void state.select(room.id, state.peer?.phase === 'room' ? state.peer : null)
+    }
+    setPoll(null)
+    requestAnimationFrame(() => input.current?.focus({ preventScroll: true }))
   }
 
   async function transmit() {
@@ -158,7 +229,13 @@ export function Composer({ room, onSearch }: { room?: Room; onSearch?: () => voi
             : direct?.error || error}
         </p>
       )}
-      <div className="composer">
+      <div className="composer" onKeyDown={(event) => {
+        if (emojiSelection && event.key === 'Escape' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+          event.preventDefault()
+          event.stopPropagation()
+          closeEmoji()
+        }
+      }}>
         {replyTo && (
           <div className="reply-preview">
             <Reply size={15} />
@@ -181,9 +258,8 @@ export function Composer({ room, onSearch }: { room?: Room; onSearch?: () => voi
         {selected.length > 0 && (
           <div className="draft-mentions" aria-label="선택한 멘션">
             {selected.map((range) => (
-              <mark data-user-id={range.userId} key={range.start}>
-                {text.slice(range.start, range.end)}{' '}
-                <small>· {range.userId}</small>
+              <mark key={range.start} title={mentionDetails.get(range.userId) || undefined}>
+                {text.slice(range.start, range.end)}
               </mark>
             ))}
           </div>
@@ -196,8 +272,11 @@ export function Composer({ room, onSearch }: { room?: Room; onSearch?: () => voi
             aria-label="멘션 후보"
           >
             {mentionMatches.length ? (
-              mentionMatches.map((member, index) => (
-                <button
+              mentionMatches.map((member, index) => {
+                const details = mentionDetails.get(member.id)
+                return <button
+                  type="button"
+                  className="mention-option"
                   role="option"
                   aria-selected={index === highlighted}
                   id={'mention-candidates-' + index}
@@ -205,9 +284,9 @@ export function Composer({ room, onSearch }: { room?: Room; onSearch?: () => voi
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => pick(member)}
                 >
-                  {member.name} <small>· {member.id}</small>
+                  <b>{member.name}</b> {details && <small>{details}</small>}
                 </button>
-              ))
+              })
             ) : (
               <small>일치하는 참여자가 없습니다.</small>
             )}
@@ -298,10 +377,12 @@ export function Composer({ room, onSearch }: { room?: Room; onSearch?: () => voi
             {room && (
               <>
                 <button
+                  type="button"
                   className="icon"
                   aria-label="투표 만들기"
                   title="투표 만들기 · /투표"
-                  onClick={() => setPoll(true)}
+                  disabled={!canSend || sending}
+                  onClick={() => openPoll()}
                 >
                   <BarChart3 />
                 </button>
@@ -320,10 +401,24 @@ export function Composer({ room, onSearch }: { room?: Room; onSearch?: () => voi
                   <AtSign />
                 </button>
                 <button
+                  type="button"
                   className="icon"
                   title="이모지 입력"
                   aria-label="이모지 입력"
-                  onClick={() => setSmiles(true)}
+                  ref={emojiButton}
+                  aria-haspopup="dialog"
+                  aria-expanded={Boolean(emojiSelection)}
+                  aria-controls={emojiSelection ? 'composer-emoji-picker' : undefined}
+                  disabled={sending}
+                  onPointerDown={(event) => { if (composing.current) event.preventDefault() }}
+                  onClick={() => {
+                    const field = input.current
+                    if (!field || composing.current || busy.current) return
+                    if (emojiSelection) closeEmoji()
+                    else setEmojiSelection({
+                      start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection,
+                    })
+                  }}
                 >
                   <Smile />
                 </button>
@@ -335,53 +430,29 @@ export function Composer({ room, onSearch }: { room?: Room; onSearch?: () => voi
             <button
               className="send-btn"
               aria-label={direct?.attempt && !direct.sending ? '전송 다시 시도' : '메시지 전송'}
+              aria-busy={sending || Boolean(direct?.sending)}
               title="메시지 전송 (Enter)"
-              disabled={!canSend || sending || direct?.sending || !text.trim() || oversized}
+              disabled={(!canSend && !exactCommand) || sending || direct?.sending || !text.trim() || oversized}
               onClick={() => exactCommand ? runCommand(exactCommand) : void transmit()}
             >
               <SendHorizontal size={16} />
             </button>
           </div>
         </div>
-      </div>
-      {room && poll && (
-        <PollComposer
+        {room && poll && <PollComposer
           roomId={room.id}
-          close={() => setPoll(false)}
-          submitted={() => setPoll(false)}
-        />
-      )}
-      {help && (
-        <Modal title="사용 가능한 명령어" close={() => setHelp(false)}>
-          <dl>
-            {availableCommands.map(({ name, alias, description }) => (
-              <div key={name}>
-                <dt><b>/{name}</b>{alias && <small> · /{alias}</small>}</dt>
-                <dd>{description}</dd>
-              </div>
-            ))}
-          </dl>
-        </Modal>
-      )}
-      {room && smiles && (
-        <Modal title="이모지 입력" close={() => setSmiles(false)}>
-          <div className="emoji-grid">
-            {emojis.map((emoji) => (
-              <button
-                key={emoji}
-                onClick={() => {
-                  const start = input.current?.selectionStart ?? text.length
-                  const end = input.current?.selectionEnd ?? start
-                  setSmiles(false)
-                  requestAnimationFrame(() => insert(emoji, start, end))
-                }}
-              >
-                {emoji}
-              </button>
-            ))}
-          </div>
-        </Modal>
-      )}
+          canPublish={canSend}
+          close={() => closePoll()}
+          submitted={() => closePoll(true)}
+        />}
+        {room && emojiSelection && <div className="composer-emoji" id="composer-emoji-picker"
+          ref={emojiPopover} role="dialog" aria-label="이모지 입력">
+          <EmojiPalette choose={({ emoji }) => {
+            setEmojiSelection(null)
+            insert(emoji, emojiSelection.start, emojiSelection.end)
+          }} />
+        </div>}
+      </div>
     </div>
   )
 }

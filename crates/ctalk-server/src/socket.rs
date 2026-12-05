@@ -67,6 +67,7 @@ struct Connection {
     budget: Arc<Semaphore>,
     close: watch::Sender<Option<Close>>,
     read_updates: bool,
+    away: bool,
 }
 
 impl Connection {
@@ -115,7 +116,29 @@ impl Connection {
 struct Connections {
     closing: bool,
     users: HashMap<Uuid, Connection>,
-    reconnecting: HashMap<Uuid, Uuid>,
+    reconnecting: HashMap<Uuid, Reconnecting>,
+}
+
+struct Reconnecting {
+    session: Uuid,
+    generation: Uuid,
+    away: bool,
+}
+
+impl Connections {
+    // Presence uses the same signed-in employee scope as the directory.
+    fn presence(&self, user: Uuid, online: bool, away: bool, echo: bool) {
+        let frame = ServerFrame::PresenceChanged {
+            user_id: user,
+            online,
+            away,
+        };
+        for (&peer, connection) in &self.users {
+            if echo || peer != user {
+                connection.enqueue(&frame, Access::Session);
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -137,23 +160,28 @@ impl Registry {
             .collect()
     }
 
-    fn register(&self, user: &Principal, connection: Connection) -> Option<bool> {
+    fn register(&self, user: Uuid, mut connection: Connection) -> bool {
         let mut active = self.active.lock().unwrap();
         if active.closing {
-            return None;
+            return false;
         }
-        let reconnecting = active.reconnecting.remove(&user.user_id).is_some();
-        let new_presence = active
+        let grace = active.reconnecting.remove(&user);
+        let previous = active
             .users
-            .insert(user.user_id, connection)
-            .is_none_or(|previous| {
+            .remove(&user)
+            .and_then(|previous| {
                 previous.close(Close::Replaced);
-                previous
-                    .close
-                    .borrow()
-                    .is_some_and(|reason| matches!(reason, Close::Session(_)))
-            });
-        Some(new_presence && !reconnecting)
+                (!matches!(*previous.close.borrow(), Some(Close::Session(_))))
+                    .then_some((previous.session, previous.away))
+            })
+            .or_else(|| grace.map(|previous| (previous.session, previous.away)));
+        connection.away = previous == Some((connection.session, true));
+        let away = connection.away;
+        active.users.insert(user, connection);
+        if previous.is_none_or(|(_, was_away)| was_away != away) {
+            active.presence(user, true, away, false);
+        }
+        true
     }
 
     fn current(&self, user: Uuid, generation: Uuid) -> bool {
@@ -167,25 +195,43 @@ impl Registry {
 
     fn remove(&self, user: Uuid, generation: Uuid, grace: bool) -> bool {
         let mut active = self.active.lock().unwrap();
-        if active
+        if !active
             .users
             .get(&user)
             .is_some_and(|connection| connection.generation == generation)
         {
-            active.users.remove(&user);
-            if grace && !active.closing {
-                active.reconnecting.insert(user, generation);
-            }
-            true
-        } else {
-            false
+            return false;
         }
+        let connection = active.users.remove(&user).unwrap();
+        if active.closing {
+            return false;
+        }
+        if grace && !matches!(*connection.close.borrow(), Some(Close::Session(_))) {
+            active.reconnecting.insert(
+                user,
+                Reconnecting {
+                    session: connection.session,
+                    generation,
+                    away: connection.away,
+                },
+            );
+            return true;
+        }
+        active.presence(user, false, false, false);
+        false
     }
 
     pub fn end_session(&self, session: Uuid) {
-        let active = self.active.lock().unwrap();
+        let mut active = self.active.lock().unwrap();
         if let Some(conn) = active.users.values().find(|conn| conn.session == session) {
             conn.close(Close::Session(Code::SessionRevoked));
+        } else if let Some(user) = active
+            .reconnecting
+            .iter()
+            .find_map(|(&user, conn)| (conn.session == session).then_some(user))
+        {
+            active.reconnecting.remove(&user);
+            active.presence(user, false, false, false);
         }
     }
 
@@ -254,40 +300,56 @@ impl Registry {
         }
     }
 
-    // Presence uses the same signed-in employee scope as the directory.
-    fn presence(&self, user: Uuid, online: bool) {
-        let active = self.active.lock().unwrap();
-        for (&peer, connection) in &active.users {
-            if peer != user {
-                connection.enqueue(
-                    &ServerFrame::PresenceChanged {
-                        user_id: user,
-                        online,
-                    },
-                    Access::Session,
-                );
-            }
+    fn set_away(&self, user: Uuid, generation: Uuid, away: bool) -> Result<(), Close> {
+        let mut active = self.active.lock().unwrap();
+        let connection = active
+            .users
+            .get_mut(&user)
+            .filter(|conn| conn.generation == generation && conn.close.borrow().is_none())
+            .ok_or(Close::Replaced)?;
+        if connection.away != away {
+            connection.away = away;
+            active.presence(user, true, away, true);
         }
+        Ok(())
     }
 
-    fn online_users(&self) -> Vec<Uuid> {
+    fn presence_snapshot(&self) -> (Vec<Uuid>, Vec<Uuid>) {
         let active = self.active.lock().unwrap();
-        active
+        let mut online = Vec::new();
+        let mut away = Vec::new();
+        for (id, is_away) in active
             .users
             .iter()
             .filter(|(_, conn)| conn.close.borrow().is_none())
-            .map(|(&id, _)| id)
-            .chain(active.reconnecting.keys().copied())
-            .collect()
+            .map(|(&id, conn)| (id, conn.away))
+            .chain(
+                active
+                    .reconnecting
+                    .iter()
+                    .map(|(&id, conn)| (id, conn.away)),
+            )
+        {
+            online.push(id);
+            if is_away {
+                away.push(id);
+            }
+        }
+        (online, away)
     }
 
-    fn finish_reconnect_grace(&self, user: Uuid, generation: Uuid) -> bool {
+    fn finish_reconnect_grace(&self, user: Uuid, generation: Uuid) {
         let mut active = self.active.lock().unwrap();
-        if active.reconnecting.get(&user) != Some(&generation) {
-            return false;
+        if active
+            .reconnecting
+            .get(&user)
+            .is_some_and(|conn| conn.generation == generation)
+        {
+            active.reconnecting.remove(&user);
+            if !active.closing {
+                active.presence(user, false, false, false);
+            }
         }
-        active.reconnecting.remove(&user);
-        !active.closing
     }
 }
 
@@ -357,7 +419,7 @@ async fn connect(
     let generation = Uuid::new_v4();
     let (queue, mut outgoing) = mpsc::channel(QUEUE_FRAMES);
     let (close, mut shutdown) = watch::channel(None);
-    let (user, online_user_ids) = {
+    let (user, (online_user_ids, away_user_ids)) = {
         let _order = connections.mutations.lock().await;
         let user = match principal(&state, &digest).await {
             Ok(user) => user,
@@ -368,8 +430,8 @@ async fn connect(
                 return;
             }
         };
-        let Some(first) = connections.register(
-            &user,
+        if !connections.register(
+            user.user_id,
             Connection {
                 session: user.session_id,
                 generation,
@@ -377,20 +439,19 @@ async fn connect(
                 budget: Arc::new(Semaphore::new(QUEUE_BYTES)),
                 close,
                 read_updates,
+                away: false,
             },
-        ) else {
+        ) {
             log_end(Close::Shutdown, false);
             return;
-        };
-        if first {
-            connections.presence(user.user_id, true);
         }
-        (user, connections.online_users())
+        (user, connections.presence_snapshot())
     };
     let ready = ServerFrame::Ready {
         session_id: user.session_id,
         membership_version: Seq(user.membership_version),
         online_user_ids,
+        away_user_ids: Some(away_user_ids),
     };
     let closing = *shutdown.borrow_and_update();
     let mut ready_sent = false;
@@ -417,18 +478,12 @@ async fn connect(
         let _order = connections.mutations.lock().await;
         let grace = !matches!(reason, Close::Session(_));
         if connections.remove(user.user_id, generation, grace) {
-            if grace {
-                let connections = connections.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(PRESENCE_GRACE).await;
-                    let _order = connections.mutations.lock().await;
-                    if connections.finish_reconnect_grace(user.user_id, generation) {
-                        connections.presence(user.user_id, false);
-                    }
-                });
-            } else {
-                connections.presence(user.user_id, false);
-            }
+            let connections = connections.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(PRESENCE_GRACE).await;
+                let _order = connections.mutations.lock().await;
+                connections.finish_reconnect_grace(user.user_id, generation);
+            });
         }
     }
     close_socket(&mut socket, reason).await;
@@ -552,8 +607,13 @@ async fn handle(
     text: &str,
     socket: &mut WebSocket,
 ) -> Result<(), Close> {
-    let ClientFrame::Command(command) = match serde_json::from_str(text) {
-        Ok(frame) => frame,
+    let command = match serde_json::from_str(text) {
+        Ok(ClientFrame::Command(command)) => command,
+        Ok(ClientFrame::PresenceUpdate { away }) => {
+            let _order = state.connections.mutations.lock().await;
+            principal(state, digest).await?;
+            return state.connections.set_away(user, generation, away);
+        }
         Err(err) => {
             let partial = serde_json::from_str::<serde_json::Value>(text).ok();
             let id = partial
@@ -677,6 +737,7 @@ mod tests {
                 budget: Arc::new(Semaphore::new(QUEUE_BYTES)),
                 close,
                 read_updates: false,
+                away: false,
             },
             rx,
             reason,

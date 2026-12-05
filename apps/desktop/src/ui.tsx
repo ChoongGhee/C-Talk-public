@@ -1,7 +1,37 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from 'react'
 import { invoke, isTauri } from '@tauri-apps/api/core'
-import { X } from 'lucide-react'
+import { Search, X } from 'lucide-react'
 import { trace } from './diagnostics'
+
+export function IconButton({ label, title = label, className = 'icon', children, ...props }:
+  Omit<ComponentProps<'button'>, 'aria-label' | 'type'> & { label: string }) {
+  return <button {...props} type="button" className={className} aria-label={label} title={title}>{children}</button>
+}
+
+export function SearchField({ label, value, onChange, inputRef, disabled, required, maxLength }: {
+  label: string
+  value: string
+  onChange: (value: string) => void
+  inputRef?: RefObject<HTMLInputElement | null>
+  disabled?: boolean
+  required?: boolean
+  maxLength?: number
+}) {
+  const localRef = useRef<HTMLInputElement>(null)
+  const field = inputRef ?? localRef
+
+  return <div className="room-search">
+    <Search size={15} aria-hidden="true" />
+    <input ref={field} aria-label={label} placeholder={label} value={value}
+      disabled={disabled} required={required} maxLength={maxLength}
+      onChange={(event) => onChange(event.target.value)} />
+    {value && <IconButton className="clear" label={label + ' 지우기'} title="검색어 지우기"
+      disabled={disabled} onClick={() => {
+        onChange('')
+        field.current?.focus({ preventScroll: true })
+      }}><X size={13} /></IconButton>}
+  </div>
+}
 
 export function DiagnosticsButton() {
   const [failed, setFailed] = useState(false)
@@ -12,7 +42,7 @@ export function DiagnosticsButton() {
       setFailed(false)
       void invoke('open_diagnostics').catch(() => setFailed(true))
     }}>진단 로그 열기</button>
-    {failed && <p role="alert">진단 창을 열 수 없습니다.</p>}
+    {failed && <p className="error" role="alert">진단 창을 열 수 없습니다.</p>}
   </>
 }
 export function Modal({
@@ -55,9 +85,9 @@ export function Modal({
     >
       <header>
         <h2>{title}</h2>
-        <button className="icon" aria-label="닫기" onClick={close}>
+        <IconButton label="닫기" onClick={close}>
           <X size={18} />
-        </button>
+        </IconButton>
       </header>
       {children}
     </dialog>

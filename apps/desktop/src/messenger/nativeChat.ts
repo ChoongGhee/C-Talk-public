@@ -21,6 +21,7 @@ type ServerMessage = {
   reactions: { reactionId: string; userIds: string[] }[]; poll: Poll | null
 }
 type WireBody = { kind: string; data: Record<string, unknown> }
+type InteractionKind = 'reaction.set' | 'poll.vote' | 'poll.close'
 export type TrackedCommand = WireBody & { commandId: string; roomId: string | null }
 type Receipt = { roomId: string | null; outcome: 'committed' | 'rejected'; error: { code: string } | null }
 export const trackedCommand = (roomId: string | null, kind: string, data: Record<string, unknown>): TrackedCommand =>
@@ -46,6 +47,7 @@ export type SearchResults = {
 let session: NetworkUpdate['snapshot'] = null
 const names = new Map<string, Member[]>()
 const pendingByRoom = new Map<string, Pending[]>()
+const interactionsInFlight = new Set<string>()
 export function updateNativeSession(next: NetworkUpdate['snapshot']) {
   if (!next?.user || next.user.userId !== session?.user?.userId) {
     names.clear()
@@ -71,7 +73,7 @@ function message(view: ServerMessage): Message {
     mentions: view.mentions, isPoll: view.kind === 'poll', deleted: view.kind === 'deleted',
     system: view.system,
     imported: view.importedByline && (view.importedByline.source && historyFormats[view.importedByline.source] || '가져온 이력'),
-    view: JSON.stringify([view.reactions,view.poll,view.mentions,view.importedByline,view.editedAt,pendingByRoom.get(view.roomId)?.filter((item) => item.command.data.messageId === view.messageId)]),
+    view: JSON.stringify([view.reactions, view.poll, view.mentions, view.importedByline, view.editedAt]),
   }
 }
 function optimistic(entry: Pending): Message {
@@ -82,14 +84,10 @@ function optimistic(entry: Pending): Message {
     id: data.messageId as string, eventId: receipt?.eventId ?? command.commandId,
     roomId, position: receipt?.messageSeq ?? '9223372036854775808',
     senderId: userId, senderName: name(roomId, userId),
-    text: (data.text ?? data.title) as string, sentAt: Date.parse(entry.createdAt),
+    text: data.text as string, sentAt: Date.parse(entry.createdAt),
     delivery: entry.delivery, replyTo: data.replyToMessageId as string | null ?? null,
-    mentions: data.mentions as Mention[] ?? [], isPoll: command.kind === 'poll.create',
+    mentions: data.mentions as Mention[] ?? [], isPoll: false,
   }
-}
-function findPending(roomId: string, id: string, kind: string) {
-  return pendingByRoom.get(roomId)?.filter((entry) =>
-    entry.command.kind === kind && entry.command.data.messageId === id) ?? []
 }
 function page(view: ServerPage) {
   return { items: view.messages.map(message), before: view.nextBeforeMessageSeq, after: view.nextAfterMessageSeq }
@@ -97,10 +95,58 @@ function page(view: ServerPage) {
 const sendCommand = (roomId: string | null, kind: string, data: Record<string, unknown>) =>
   loggedInvoke<Pending>('native_command', { roomId, body: { kind, data } })
 
+const isPollChange = (kind: string) => kind === 'poll.vote' || kind === 'poll.close'
+
+async function submitInteraction(roomId: string, id: string, kind: InteractionKind, choice: string | null = null) {
+  const userId = session?.user?.userId
+  if (!userId) throw new Error('서버에 연결된 계정이 없습니다.')
+  const reaction = kind === 'reaction.set'
+  const key = [userId, roomId, id, reaction ? 'reaction:' + choice : 'poll'].join('/')
+  if (interactionsInFlight.has(key)) return
+  interactionsInFlight.add(key)
+  try {
+    const pending = (await invoke<Pending[]>('native_pending', { roomId })).find((entry) =>
+      entry.userId === userId && entry.delivery !== 'failed' && entry.command.data.messageId === id
+      && (reaction ? entry.command.kind === kind && entry.command.data.reactionId === choice : isPollChange(entry.command.kind)))
+    if (pending?.delivery === 'sent') return
+    if (pending && (pending.command.kind !== kind || (kind === 'poll.vote' && pending.command.data.optionId !== choice))) {
+      throw new Error('이전 투표 요청과 같은 동작을 다시 선택해 결과를 확인해 주세요.')
+    }
+    let command = pending?.command
+    if (!command) {
+      if (reaction) {
+        const found = await invoke<ServerMessage | null>('native_message', { roomId, id })
+        if (!found) throw new Error('메시지를 찾을 수 없습니다.')
+        const active = found.reactions.some((entry) => entry.reactionId === choice && entry.userIds.includes(userId))
+        command = trackedCommand(roomId, kind, { messageId: id, reactionId: choice, active: !active })
+      } else {
+        command = trackedCommand(roomId, kind, kind === 'poll.vote' ? { messageId: id, optionId: choice } : { messageId: id })
+      }
+    }
+    if (session?.user?.userId !== userId) throw new Error('로그인 계정이 변경되었습니다.')
+    const receipt = await nativeChat.track(command, Boolean(pending))
+    if (!receipt) throw new Error('요청 결과를 확인하지 못했습니다. 같은 동작을 다시 선택해 주세요.')
+    if (receipt.outcome === 'rejected') {
+      const message = reaction ? '반응을 변경하지 못했습니다.' : '투표를 변경하지 못했습니다.'
+      throw new Error(message + (receipt.error ? ' ' + receipt.error.code : ''))
+    }
+  } finally {
+    interactionsInFlight.delete(key)
+  }
+}
+
 export const nativeChat = {
   command: sendCommand,
   track: (command: TrackedCommand, retry: boolean) =>
     loggedInvoke<Receipt | null>('native_tracked_command', { command, retry }),
+  pendingPoll: async (roomId: string, title: string, labels: string[]) => {
+    const entries = await invoke<Pending[]>('native_pending', { roomId })
+    return entries.find(({ command, delivery }) => {
+      if (delivery === 'failed' || command.kind !== 'poll.create' || command.data.title !== title) return false
+      const options = command.data.options as Poll['options']
+      return options.length === labels.length && options.every(({ label }, index) => label === labels[index])
+    })?.command
+  },
   cachedDirectory: () => invoke<DirectorySnapshot | null>('native_cached_directory'),
   directRoom: (peerUserId: string) => invoke<{ roomId: string } | null>('native_direct_room', { peerUserId }),
   roomPreviews: () => loggedInvoke<RoomPreview[]>('native_room_previews'),
@@ -123,7 +169,7 @@ export const nativeChat = {
     const items = messages.map(message)
     if (before === null) {
       for (const entry of pending) {
-        if ((entry.command.kind === 'message.create' || entry.command.kind === 'poll.create')
+        if (entry.command.kind === 'message.create'
           && !items.some((item) => item.id === entry.command.data.messageId)) items.push(optimistic(entry))
       }
     }
@@ -135,53 +181,27 @@ export const nativeChat = {
   },
   send: async (roomId: string, text: string, replyToMessageId: string | null, mentions: Mention[]) =>
     optimistic(await sendCommand(roomId, 'message.create', { messageId: crypto.randomUUID(), text, replyToMessageId, mentions, attachmentIds: [] })),
-  createPoll: async (roomId: string, title: string, options: string[]) =>
-    optimistic(await sendCommand(roomId, 'poll.create', {
-      messageId: crypto.randomUUID(), title, options: options.map((label) => ({ optionId: crypto.randomUUID(), label })),
-    })),
   reactions: async (roomId: string, id: string): Promise<ReactionSummary[]> => {
     const found = await invoke<ServerMessage | null>('native_message', { roomId, id })
-    const groups = new Map(found?.reactions.map((entry) => [entry.reactionId, {
-      reaction: entry.reactionId, members: entry.userIds.map((id) => ({ id, name: name(roomId, id) })), ownDelivery: null as ReactionSummary['ownDelivery'],
-    }]))
-    for (const change of findPending(roomId, id, 'reaction.set')) {
-      const { reactionId, active } = change.command.data as { reactionId: string; active: boolean }
-      const group = groups.get(reactionId) ?? { reaction: reactionId, members: [], ownDelivery: null }
-      group.ownDelivery = change.delivery === 'failed' ? 'failed' : 'pending'
-      if (change.delivery !== 'failed') {
-        group.members = group.members.filter((member) => member.id !== change.userId)
-        if (active) group.members.push({ id: change.userId, name: name(roomId, change.userId) })
-      }
-      groups.set(reactionId, group)
-    }
-    return Array.from(groups.values())
+    return found?.reactions.map((entry) => ({
+      reaction: entry.reactionId,
+      members: entry.userIds.map((userId) => ({ id: userId, name: name(roomId, userId) })),
+    })) ?? []
   },
-  toggle: async (roomId: string, id: string, reactionId: string) => {
-    const found = await invoke<ServerMessage | null>('native_message', { roomId, id })
-    const own = session?.user?.userId
-    const pending = findPending(roomId,id,'reaction.set').reverse().find((entry) => entry.delivery !== 'failed' && entry.command.data.reactionId === reactionId)
-    const active = pending ? Boolean(pending.command.data.active) : Boolean(own && found?.reactions.some((entry) => entry.reactionId === reactionId && entry.userIds.includes(own)))
-    return (await sendCommand(roomId, 'reaction.set', { messageId: id, reactionId, active: !active })).command.commandId
-  },
+  toggle: (roomId: string, id: string, reactionId: string) => submitInteraction(roomId, id, 'reaction.set', reactionId),
+  vote: (roomId: string, id: string, optionId: string | null) => submitInteraction(roomId, id, 'poll.vote', optionId),
+  closePoll: (roomId: string, id: string) => submitInteraction(roomId, id, 'poll.close'),
   poll: async (roomId: string, id: string): Promise<PollSnapshot> => {
     const found = await invoke<ServerMessage | null>('native_message', { roomId, id })
-    const pendingPoll = findPending(roomId, id, 'poll.create').at(-1)
-    const poll = found?.poll ?? (pendingPoll ? {
-      title: pendingPoll.command.data.title as string,
-      options: pendingPoll.command.data.options as Poll['options'],
-      votes: [], closedEventSeq: null,
-    } : null)
+    const poll = found?.poll
     if (!poll) throw { message: '투표 정보를 불러올 수 없습니다.' }
     const own = session?.user?.userId
-    const pending = (pendingByRoom.get(roomId) ?? []).slice().reverse().find((entry) =>
-      entry.command.data.messageId === id && (entry.command.kind === 'poll.vote' || entry.command.kind === 'poll.close'))
     return {
       title: poll.title, closed: poll.closedEventSeq !== null,
       options: poll.options.map(({ optionId, label }) => ({ id: optionId, label, count: poll.votes.filter((vote) => vote.optionId === optionId).length })),
       mine: poll.votes.find((vote) => vote.userId === own)?.optionId ?? null,
-      canVote: session?.phase === 'ready' && Boolean(found) && poll.closedEventSeq === null,
+      canVote: session?.phase === 'ready' && poll.closedEventSeq === null,
       canClose: session?.phase === 'ready' && found?.senderId === own && poll.closedEventSeq === null,
-      ownDelivery: pending ? pending.delivery === 'failed' ? 'failed' : 'pending' : null,
     }
   },
   search: (roomId: string, text: string, before: string | null) =>
@@ -192,5 +212,6 @@ export const nativeChat = {
     page(await invoke<ServerPage>('native_newer', { roomId, after })),
   directory: () => invoke<{ userId: string; displayName: string }[]>('native_directory'),
   failures: (roomId: string) => (pendingByRoom.get(roomId) ?? []).filter((entry) =>
-    entry.delivery === 'failed' && entry.command.kind !== 'message.create' && entry.command.kind !== 'poll.create'),
+    entry.delivery === 'failed' && entry.command.kind !== 'message.create' && entry.command.kind !== 'poll.create'
+    && entry.command.kind !== 'reaction.set' && !isPollChange(entry.command.kind)),
 }

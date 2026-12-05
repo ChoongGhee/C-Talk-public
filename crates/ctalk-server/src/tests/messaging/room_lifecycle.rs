@@ -1,4 +1,145 @@
 use super::*;
+use ctalk_client::{Phase, Policy, SessionManager};
+
+#[sqlx::test]
+#[ignore = "requires a disposable PostgreSQL test cluster with CREATE DATABASE"]
+async fn postgres_away_presence_is_shared_and_survives_reconnect(pool: PgPool) {
+    for name in ["active-member", "observer", "legacy"] {
+        auth::create_user(&pool, name, name, PASSWORD, Role::User)
+            .await
+            .unwrap();
+    }
+    let network = network(&pool).await;
+    let local = tempfile::tempdir().unwrap();
+    let make_client = |name| {
+        SessionManager::new(
+            network.api.clone(),
+            Uuid::new_v4(),
+            Policy::default(),
+            local.path().join(name),
+        )
+    };
+    let member = make_client("member");
+    member
+        .sign_in("active-member".into(), PASSWORD.into())
+        .await
+        .unwrap();
+    let mut member_view = member.subscribe();
+    timeout(DEADLINE, member_view.wait_for(|s| s.phase == Phase::Ready))
+        .await
+        .unwrap()
+        .unwrap();
+    let member_id = member.snapshot().user.unwrap().user_id;
+    let member_session = member.snapshot().session_id.unwrap();
+    let legacy = login(&network.api, "legacy").await;
+    let mut legacy_socket = socket(
+        &network.url,
+        &network.tls,
+        &legacy.session_token,
+        SUBPROTOCOL,
+    )
+    .await
+    .unwrap();
+    ready(&mut legacy_socket, legacy.session_id).await;
+    member.set_away(member_session, true).await;
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "type", rename_all_fields = "camelCase")]
+    enum LegacyFrame {
+        #[serde(rename = "presence.changed")]
+        PresenceChanged { user_id: Uuid, online: bool },
+    }
+    let frame = timeout(DEADLINE, legacy_socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let Message::Text(wire) = frame else {
+        panic!("expected presence update")
+    };
+    let LegacyFrame::PresenceChanged { user_id, online } = serde_json::from_str(&wire).unwrap();
+    assert_eq!(user_id, member_id);
+    assert!(online, "a legacy peer still sees an away user as online");
+    timeout(
+        DEADLINE,
+        member_view.wait_for(|s| s.away_user_ids.contains(&member_id)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let observer = make_client("observer");
+    observer
+        .sign_in("observer".into(), PASSWORD.into())
+        .await
+        .unwrap();
+    let mut observed = observer.subscribe();
+    let initial = timeout(DEADLINE, observed.wait_for(|s| s.phase == Phase::Ready))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(initial.away_user_ids.contains(&member_id));
+    assert!(initial.online_user_ids.contains(&member_id));
+    drop(initial);
+    next(&mut legacy_socket, |frame| {
+        matches!(&frame, ServerFrame::PresenceChanged { online: true, .. }).then_some(frame)
+    })
+    .await;
+
+    member.revalidate_after_resume();
+    timeout(
+        DEADLINE,
+        member_view.wait_for(|s| s.phase == Phase::Reconnecting),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let reconnected = timeout(DEADLINE, member_view.wait_for(|s| s.phase == Phase::Ready))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reconnected.away_user_ids.contains(&member_id));
+    drop(reconnected);
+    assert!(timeout(Duration::from_millis(160), legacy_socket.next())
+        .await
+        .is_err());
+
+    member.set_away(Uuid::new_v4(), false).await;
+    assert!(timeout(Duration::from_millis(160), legacy_socket.next())
+        .await
+        .is_err());
+
+    member.set_away(member_session, false).await;
+    timeout(
+        DEADLINE,
+        observed.wait_for(|s| {
+            s.online_user_ids.contains(&member_id) && !s.away_user_ids.contains(&member_id)
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    member.set_away(member_session, true).await;
+    timeout(
+        DEADLINE,
+        observed.wait_for(|s| s.away_user_ids.contains(&member_id)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    member.logout().await.unwrap();
+    let offline = timeout(
+        DEADLINE,
+        observed.wait_for(|s| !s.online_user_ids.contains(&member_id)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!offline.away_user_ids.contains(&member_id));
+    drop(offline);
+    observer.logout().await.unwrap();
+    drop(legacy_socket);
+    network.stop().await;
+}
 
 #[sqlx::test]
 #[ignore = "requires a disposable PostgreSQL test cluster with CREATE DATABASE"]
@@ -105,7 +246,7 @@ async fn postgres_read_cursors_and_presence_contract(pool: PgPool) {
     drop(b);
     tokio::time::sleep(Duration::from_secs(1)).await;
     next(&mut outsider, |frame| {
-        matches!(&frame, ServerFrame::PresenceChanged { user_id, online: false }
+        matches!(&frame, ServerFrame::PresenceChanged { user_id, online: false, .. }
         if *user_id == reader.user.user_id)
         .then_some(frame)
     })

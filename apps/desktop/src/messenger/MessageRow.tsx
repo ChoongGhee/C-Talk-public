@@ -12,6 +12,8 @@ import { emojiById, ReactionPicker, useReactionPreferences } from './reactions'
 import { useChat } from './store'
 import { PollCard } from './Poll'
 import { MessageText } from './MessageText'
+import { isEmojiOnly } from './emojiText'
+import { ReadReceipt } from './ReadReceipt'
 
 export const deliveryLabels = {
   pending: '전송 대기',
@@ -87,14 +89,36 @@ function ReplyQuote({ roomId, id }: { roomId: string; id: string }) {
   )
 }
 
+function EmojiMessage({ text }: { text: string }) {
+  return <span className="emoji-message">{text}</span>
+}
+
+const MessageContent = memo(function MessageContent({ message, userId }: {
+  message: Message
+  userId?: string
+}) {
+  if (message.isPoll) return <PollCard message={message} />
+  const emoji = !message.deleted && !message.mentions.length && isEmojiOnly(message.text)
+  return <div className={emoji ? 'emoji-content' : 'bubble'}>
+    {message.replyTo && <ReplyQuote roomId={message.roomId} id={message.replyTo} />}
+    {emoji ? <EmojiMessage text={message.text} /> : <MessageText message={message} userId={userId} />}
+  </div>
+})
+
 export const MessageRow = memo(function MessageRow({
   message,
   day,
+  grouped,
+  groupEnd,
+  nextSentPosition,
   showMenu,
   editor,
 }: {
   message: Message
   day: string | null
+  grouped: boolean
+  groupEnd: boolean
+  nextSentPosition?: Message['position']
   showMenu: (message: Message, anchor: HTMLButtonElement) => void
   editor?: ReactNode
 }) {
@@ -104,11 +128,17 @@ export const MessageRow = memo(function MessageRow({
     const room = state.rooms.find((item) => item.id === message.roomId)
     if (!room?.memberReads || room.selfChat) return null
     const peers = room.memberReads.filter((reader) => reader.userId !== state.user?.id)
-    const unread = peers.filter((reader) => BigInt(reader.lastReadMessageSeq) < BigInt(message.position)).length
-    if (room.kind === 'direct' && peers.length) return unread ? '안 읽음' : '읽음'
-    return unread ? unread : null
+    if (!peers.length) return null
+    const unreadAt = (position: Message['position']) => {
+      const sequence = BigInt(position)
+      return peers.filter((reader) => BigInt(reader.lastReadMessageSeq) < sequence).length
+    }
+    const unread = unreadAt(message.position)
+    if (nextSentPosition !== undefined && unread === unreadAt(nextSentPosition)) return null
+    if (!unread) return '읽음'
+    return room.kind === 'direct' ? '안 읽음' : unread
   })
-  const highlighted = useChat((state) => state.highlight?.id === message.id)
+  const highlight = useChat((state) => state.highlight?.id === message.id ? state.highlight : null)
   const reactionChange = useChat(
     (state) => state.changes['reaction:' + message.id],
   )
@@ -121,6 +151,7 @@ export const MessageRow = memo(function MessageRow({
   const [localChange, setLocalChange] = useState(0)
   const [error, setError] = useState('')
   const pendingClick = useRef(false)
+  const article = useRef<HTMLElement>(null)
   const surface = useRef<HTMLDivElement>(null)
   const toolbar = useRef<HTMLDivElement>(null)
   const [hovered, setHovered] = useState(false)
@@ -128,14 +159,21 @@ export const MessageRow = memo(function MessageRow({
   const [dismissed, setDismissed] = useState(false)
   const enabled = canExtend(message) && (!native || message.delivery === 'sent')
   const own = !message.imported && userId === message.senderId
-  const byline = time.format(message.sentAt)
+  const showTime = groupEnd || (own && message.delivery !== 'sent')
+  const sentTime = time.format(message.sentAt)
   const showTools = (hovered || keyboard) && !dismissed && !editor && !picker
+  useLayoutEffect(() => {
+    if (highlight?.focus) article.current?.focus({ preventScroll: true })
+  }, [highlight])
 
   useLayoutEffect(() => {
     if (!showTools || !surface.current || !toolbar.current) return
     const anchor = surface.current
     const tools = toolbar.current
     const viewport = anchor.closest('[data-virtuoso-scroller]')
+    const item = anchor.closest('.entry')?.parentElement
+    const metadata = article.current?.querySelector('.message-meta')
+    const reactions = article.current?.querySelector('.reaction-line')
     const position = () => {
       const rect = anchor.getBoundingClientRect()
       const bounds = viewport?.getBoundingClientRect()
@@ -143,17 +181,51 @@ export const MessageRow = memo(function MessageRow({
       const right = Math.min(window.innerWidth, bounds?.right ?? window.innerWidth) - 4
       const top = Math.max(0, bounds?.top ?? 0)
       const bottom = Math.min(window.innerHeight, bounds?.bottom ?? window.innerHeight)
+      tools.style.maxWidth = Math.max(0, right - left) + 'px'
       const width = tools.offsetWidth
       const height = tools.offsetHeight
-      const above = rect.top - height
-      const preferredTop = above >= top ? above : rect.bottom
-      tools.style.left = Math.max(left, Math.min(own ? rect.right - width : rect.left, right - width)) + 'px'
-      tools.style.top = Math.max(top, Math.min(preferredTop, bottom - height)) + 'px'
-      tools.style.visibility = rect.bottom > top && rect.top < bottom ? 'visible' : 'hidden'
+      if (width > right - left || height > bottom - top
+        || rect.bottom <= top || rect.top >= bottom || rect.right <= left || rect.left >= right) {
+        tools.style.visibility = 'hidden'
+        return
+      }
+
+      const overlap = 6
+      const aligned = own ? rect.right - width : rect.left
+      const innerSide = own ? rect.left - width + overlap : rect.right - overlap
+      // Prefer the bubble's lower corner. Try nearby positions when it covers adjacent content.
+      const candidates = [
+        [aligned, rect.bottom - overlap],
+        [aligned, rect.bottom],
+        [innerSide, rect.bottom - height + overlap],
+        [aligned, rect.top - height + overlap],
+      ].map(([x, y]) => ({
+        x: Math.max(left, Math.min(x, right - width)),
+        y: Math.max(top, Math.min(y, bottom - height)),
+      }))
+      const occupied = [
+        metadata, reactions,
+        item?.previousElementSibling?.querySelector('.msg-content, .room-system-message'),
+        item?.nextElementSibling?.querySelector('.msg-content, .room-system-message'),
+      ].flatMap((element) => element ? [element.getBoundingClientRect()] : [])
+      occupied.push(new DOMRect(
+        rect.left + 8, rect.top + 8, Math.max(0, rect.width - 16), Math.max(0, rect.height - 16),
+      ))
+      const covered = ({ x, y }: (typeof candidates)[number]) => occupied.reduce((area, target) =>
+        area + Math.max(0, Math.min(x + width, target.right) - Math.max(x, target.left))
+          * Math.max(0, Math.min(y + height, target.bottom) - Math.max(y, target.top)), 0)
+      const best = candidates.reduce((best, candidate) => covered(candidate) < covered(best) ? candidate : best)
+      tools.style.left = best.x + 'px'
+      tools.style.top = best.y + 'px'
+      tools.style.visibility = 'visible'
     }
     position()
     const resize = new ResizeObserver(position)
     resize.observe(anchor)
+    resize.observe(tools)
+    if (article.current) resize.observe(article.current)
+    if (metadata) resize.observe(metadata)
+    if (reactions) resize.observe(reactions)
     if (viewport) resize.observe(viewport)
     viewport?.addEventListener('scroll', position, { passive: true })
     window.addEventListener('resize', position)
@@ -163,7 +235,7 @@ export const MessageRow = memo(function MessageRow({
       viewport?.removeEventListener('scroll', position)
       window.removeEventListener('resize', position)
     }
-  }, [showTools, own])
+  }, [showTools, own, readLabel, showTime])
 
   useEffect(() => {
     if (!enabled) return
@@ -211,68 +283,59 @@ export const MessageRow = memo(function MessageRow({
         </div>
       )}
       <article
+        ref={article}
         tabIndex={0}
         className={
-          'message ' + (own ? 'own ' : '') + (highlighted ? 'highlighted' : '')
+          'message' + (own ? ' own' : '') + (grouped ? ' grouped' : '')
+          + (groupEnd ? '' : ' group-continues') + (highlight ? ' highlighted' : '')
         }
-        aria-label={message.senderName + ' ' + byline}
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => {
-          setHovered(false)
+        aria-label={message.senderName + ' ' + sentTime}
+        onMouseEnter={() => {
           setDismissed(false)
+          setHovered(true)
         }}
+        onMouseLeave={() => setHovered(false)}
         onFocus={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget)) setDismissed(false)
-          setKeyboard(event.target.matches(':focus-visible'))
+          const movedInside = event.currentTarget.contains(event.relatedTarget)
+          if (!movedInside) setDismissed(false)
+          setKeyboard((previous) => event.target.matches(':focus-visible') || (movedInside && previous))
         }}
         onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget)) setKeyboard(false)
         }}
         onKeyDown={(event) => {
           if (event.key === 'Escape' && showTools) {
+            event.stopPropagation()
             setDismissed(true)
-            event.currentTarget.focus()
+            event.currentTarget.focus({ preventScroll: true })
           }
         }}
       >
-        {!own && (
+        {!own && !grouped && (
           <Avatar member={{ id: message.senderId, name: message.senderName }} />
         )}
         <div className="msg-content">
-          <div className="byline">
-            <b>{message.senderName}</b>
-            {own && <small>나</small>}
+          {(!grouped || message.imported || (message.editedAt && !message.deleted)) && <div className="byline">
+            {!grouped && <b>{message.senderName}</b>}
+            {own && !grouped && <small>나</small>}
             {message.imported && <small title="가져온 대화 이력">{message.imported}</small>}
-            <time>{byline}</time>
             {message.editedAt && !message.deleted && <small>수정됨</small>}
-            {own && (
-              <small data-delivery={message.delivery}>
-                {deliveryLabels[message.delivery]}
-              </small>
-            )}
-            {readLabel !== null && <small className="message-read" data-read-status={readLabel}
-              aria-label={typeof readLabel === 'number' ? '읽지 않은 참여자 ' + readLabel + '명' : readLabel}>{readLabel}</small>}
-          </div>
-          <div className="message-surface" ref={surface}>
-            {editor ?? (message.isPoll ? (
-              <PollCard message={message} />
-            ) : (
-              <div className="bubble">
-                {message.replyTo && (
-                  <ReplyQuote roomId={message.roomId} id={message.replyTo} />
-                )}
-                <MessageText message={message} userId={userId} />
-              </div>
-            ))}
+          </div>}
+          <div className="message-body">
+            <div className="message-surface" ref={surface}>
+              {editor ?? <MessageContent message={message} userId={userId} />}
+            </div>
+            {(showTime || readLabel !== null) && <div className="message-meta">
+              {showTime && <time>{sentTime}</time>}
+              {showTime && own && <small data-delivery={message.delivery}>{deliveryLabels[message.delivery]}</small>}
+              {readLabel !== null && <ReadReceipt roomId={message.roomId} position={message.position} label={readLabel} />}
+            </div>}
           </div>
           <div className="reaction-line" aria-label="메시지 반응">
             {summary.map((group) => {
               const emoji = emojiById.get(group.reaction)
               const count = group.members.length
-              if (!emoji || (!count && !group.ownDelivery)) return null
-              const status = group.ownDelivery
-                ? deliveryLabels[group.ownDelivery]
-                : ''
+              if (!emoji || !count) return null
               const names = group.members
                 .map((member) => member.name)
                 .join(', ')
@@ -284,18 +347,14 @@ export const MessageRow = memo(function MessageRow({
                   }
                   key={group.reaction}
                   data-reaction={group.reaction}
-                  data-reaction-delivery={group.ownDelivery ?? undefined}
                   aria-pressed={active.has(group.reaction)}
-                  aria-label={[emoji.label, count + '명', names, status]
-                    .filter(Boolean)
-                    .join(' · ')}
-                  title={[names, status].filter(Boolean).join(' · ')}
+                  aria-label={[emoji.label, count + '명', names].join(' · ')}
+                  title={names}
                   disabled={!live}
                   onClick={() => void toggle(group.reaction)}
                 >
                   <span>{emoji.emoji}</span>
                   <b>{count}</b>
-                  {status && <small>{status}</small>}
                 </button>
               )
             })}

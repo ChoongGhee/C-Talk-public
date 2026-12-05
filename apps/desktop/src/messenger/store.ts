@@ -16,14 +16,19 @@ import type { DirectoryMember } from './MemberDirectory'
 const priority = { pending: 0, unknown: 1, failed: 2, sent: 3 }
 function merge(current: Message[], incoming: Message[]) {
   const rows = new Map(current.map((message) => [message.id, message]))
+  let changed = false
   for (const message of incoming) {
     const old = rows.get(message.id)
+    if (old === message) continue
     if (old?.view !== undefined && old.view === message.view && old.text === message.text
       && old.delivery === message.delivery && old.position === message.position
       && old.senderName === message.senderName && old.deleted === message.deleted) continue
-    if (!old || priority[old.delivery] <= priority[message.delivery])
+    if (!old || priority[old.delivery] <= priority[message.delivery]) {
       rows.set(message.id, message)
+      changed = true
+    }
   }
+  if (!changed) return current
   return Array.from(rows.values()).sort((a, b) => BigInt(a.position) < BigInt(b.position) ? -1 : BigInt(a.position) > BigInt(b.position) ? 1 : 0)
 }
 
@@ -52,6 +57,7 @@ type Store = {
   firstIndex: number
   online: boolean
   onlineUsers: ReadonlySet<string>
+  awayUsers: ReadonlySet<string>
   peer: PeerSelection | null
   error: string
   drafts: Record<string, string>
@@ -60,7 +66,7 @@ type Store = {
   notice: Notice | null
   replies: Record<string, Message | undefined>
   historical: boolean
-  highlight: { id: string } | null
+  highlight: { id: string; focus?: boolean } | null
   changes: Record<string, number>
   initialize: () => Promise<void>
   select: (id: string, peer?: Extract<PeerSelection, { phase: 'room' }> | null, reload?: boolean) => Promise<void>
@@ -75,9 +81,9 @@ type Store = {
   update: (update: Update) => void
   draft: (roomId: string, text: string, selected?: Mention) => void
   reply: (roomId: string, target?: Message) => void
-  goToMessage: (roomId: string, id: string, stillActive?: () => boolean) => Promise<boolean>
+  goToMessage: (roomId: string, id: string, stillActive?: () => boolean, takeFocus?: () => boolean) => Promise<boolean>
   send: (roomId: string, text: string) => Promise<void>
-  createPoll: (
+  createRelayPoll: (
     roomId: string,
     title: string,
     options: string[],
@@ -163,6 +169,7 @@ export const useChat = create<Store>((set, get) => ({
   firstIndex: 1000000,
   online: false,
   onlineUsers: new Set(),
+  awayUsers: new Set(),
   peer: null,
   error: '',
   drafts: {},
@@ -221,13 +228,16 @@ export const useChat = create<Store>((set, get) => ({
     const onlineIds = snapshot?.onlineUserIds ?? []
     const onlineUsers = onlineIds.length === previous.onlineUsers.size && onlineIds.every((id) => previous.onlineUsers.has(id))
       ? previous.onlineUsers : new Set(onlineIds)
+    const awayIds = snapshot?.awayUserIds ?? []
+    const awayUsers = awayIds.length === previous.awayUsers.size && awayIds.every((id) => previous.awayUsers.has(id))
+      ? previous.awayUsers : new Set(awayIds)
     const unread = serverRooms.length === Object.keys(previous.unread).length
       && serverRooms.every((room) => previous.unread[room.roomId] === room.unreadCount)
       ? previous.unread : Object.fromEntries(serverRooms.map((room) => [room.roomId, room.unreadCount]))
     const revision = snapshot?.cacheRevision ?? -1
     const accountChanged = user?.id !== previous.user?.id
     const reset = accountChanged || Boolean(previous.roomId && !rooms.some((room) => room.id === previous.roomId))
-    const settings = { native: true, user, rooms, unread, online, onlineUsers, revision }
+    const settings = { native: true, user, rooms, unread, online, onlineUsers, awayUsers, revision }
     if (!accountChanged && previous.roomId && !snapshot?.rooms) {
       // Native invalidates the room list until the new membership version is verified.
       set(previous.rooms.length ? { ...settings, ...resetTimeline(), generation: previous.generation + 1 } : settings)
@@ -262,17 +272,25 @@ export const useChat = create<Store>((set, get) => ({
       if (get().generation !== generation || get().revision !== revision) return
       const previous = get()
       const incoming = historical ? page.items.filter((message) => previous.rows.some((row) => row.id === message.id)) : page.items
-      const changes = { ...previous.changes }
+      let changes = previous.changes
       for (const row of incoming) {
         const old = previous.rows.find((message) => message.id === row.id)
         if (old?.view !== row.view || old?.text !== row.text || old?.delivery !== row.delivery) {
+          if (changes === previous.changes) changes = { ...changes }
           for (const kind of ['message','reaction','poll'])
             changes[kind + ':' + row.id] = (changes[kind + ':' + row.id] ?? 0) + 1
         }
       }
+      const roster = members.length === previous.members.length && members.every((member, index) => {
+        const old = previous.members[index]
+        return old.id === member.id && old.name === member.name && old.roomRole === member.roomRole
+      }) ? previous.members : members
+      const rows = merge(previous.rows, incoming)
       const failed = nativeChat.failures(roomId).at(-1)
-      set({ members, rows: merge(previous.rows, incoming), changes,
-        ...(failed ? { error: '서버에서 요청을 거부했습니다. ' + (failed.receipt?.error?.code ?? '') } : {}) })
+      const error = failed ? '서버에서 요청을 거부했습니다. ' + (failed.receipt?.error?.code ?? '') : previous.error
+      if (rows !== previous.rows || roster !== previous.members || changes !== previous.changes || error !== previous.error) {
+        set({ members: roster, rows, changes, error })
+      }
     } catch (error) {
       if (get().generation === generation && get().revision === revision)
         set({ error: errorMessage(error) })
@@ -356,6 +374,8 @@ export const useChat = create<Store>((set, get) => ({
       await showPeerRoom(member, knownRoomId, false)
       return
     }
+    const selected = get().peer
+    if (selected?.member.userId === member.userId && selected.phase === 'checking') return
     const generation = get().generation + 1
     set({ ...resetTimeline(), generation, roomId: '', peer: { member, phase: 'checking' } })
     const current = () => get().generation === generation && get().peer?.phase === 'checking'
@@ -510,11 +530,11 @@ export const useChat = create<Store>((set, get) => ({
   reply(roomId, target) {
     set((state) => ({ replies: { ...state.replies, [roomId]: target } }))
   },
-  async goToMessage(roomId, id, stillActive = () => true) {
+  async goToMessage(roomId, id, stillActive = () => true, takeFocus) {
     if (get().roomId !== roomId || !stillActive()) return false
     const { generation, rows } = get()
     if (rows.some((row) => row.id === id)) {
-      set({ highlight: { id } })
+      set({ highlight: { id, focus: takeFocus?.() } })
       return true
     }
     const target = get().native ? null : await messenger.message(roomId, id)
@@ -535,7 +555,7 @@ export const useChat = create<Store>((set, get) => ({
       loadingOlder: false,
       loading: false,
       historical: true,
-      highlight: { id },
+      highlight: { id, focus: takeFocus?.() },
     })
     return true
   },
@@ -557,8 +577,8 @@ export const useChat = create<Store>((set, get) => ({
     if (state.drafts[roomId] === text) state.draft(roomId, '')
     if (state.replies[roomId] === target) state.reply(roomId)
   },
-  async createPoll(roomId, title, options) {
-    const pending = await messenger.createPoll(roomId, title, options)
+  async createRelayPoll(roomId, title, options) {
+    const pending = await messenger.createRelayPoll(roomId, title, options)
     const state = get()
     if (state.roomId !== roomId) return
     if (state.historical) void state.select(roomId, state.peer?.phase === 'room' ? state.peer : null)

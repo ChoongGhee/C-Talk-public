@@ -1,6 +1,6 @@
 [package]
 name = "ctalk-server"
-version = "0.2.6"
+version.workspace = true
 edition.workspace = true
 publish = false
 

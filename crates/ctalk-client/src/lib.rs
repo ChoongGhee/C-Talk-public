@@ -58,6 +58,7 @@ pub struct Snapshot {
     pub cache_revision: u32,
     pub directory_revision: u32,
     pub online_user_ids: std::collections::BTreeSet<Uuid>,
+    pub away_user_ids: std::collections::BTreeSet<Uuid>,
     #[serde(skip)]
     pub session_id: Option<Uuid>,
 }
@@ -90,6 +91,7 @@ impl Snapshot {
             cache_revision: 0,
             directory_revision: 0,
             online_user_ids: Default::default(),
+            away_user_ids: Default::default(),
             session_id: None,
         }
     }
@@ -119,6 +121,7 @@ struct Worker {
     task: JoinHandle<Result<(), ClientError>>,
     history: mpsc::Sender<QueryRequest>,
     session: Arc<LoginResponse>,
+    away: watch::Sender<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,6 +201,23 @@ impl SessionManager {
             Module::Auth,
             Event::SessionRevalidationRequested,
         );
+    }
+
+    /// Reports presence for the current sign-in. The latest state is kept across socket reconnects.
+    pub async fn set_away(&self, session_id: Uuid, away: bool) {
+        let worker = self.worker.lock().await;
+        if let Some(worker) = worker
+            .as_ref()
+            .filter(|worker| worker.session.session_id == session_id)
+        {
+            worker.away.send_if_modified(|current| {
+                if *current == away {
+                    return false;
+                }
+                *current = away;
+                true
+            });
+        }
     }
 
     pub fn subscribe_notices(&self) -> broadcast::Receiver<CommittedNotice> {
@@ -526,6 +546,36 @@ impl SessionManager {
         if self.snapshot().session_id != session_id {
             return Err(ClientError::Remote(ErrorCode::SessionRevoked));
         }
+        let receipt_cache = if matches!(
+            &command.body,
+            CommandBody::ReactionSet { .. }
+                | CommandBody::PollCreate { .. }
+                | CommandBody::PollVote { .. }
+                | CommandBody::PollClose { .. }
+        ) {
+            Some(self.visible_cache(command.room_id.ok_or(ClientError::Protocol)?)?)
+        } else {
+            None
+        };
+        let settle_receipt = |receipt: CommandReceipt| async {
+            self.finish_session(session.session_id, ())?;
+            if let Some((cache, epoch)) = &receipt_cache {
+                // A socket ACK can arrive before the writer. A lookup can be the only ACK.
+                let applied = cache
+                    .write(*epoch, storage::Change::Receipt(Box::new(receipt.clone())))
+                    .await?;
+                if applied.changed {
+                    self.state.send_if_modified(|view| {
+                        if view.session_id != session_id {
+                            return false;
+                        }
+                        view.cache_revision = view.cache_revision.wrapping_add(1);
+                        true
+                    });
+                }
+            }
+            self.finish_session(session.session_id, Some(receipt))
+        };
         let command_id = command.command_id;
         let lookup = || async {
             let outcome = self.api.lookup(&session.session_token, command_id).await?;
@@ -541,7 +591,7 @@ impl SessionManager {
         };
         if retry {
             if let Some(receipt) = lookup().await? {
-                return Ok(Some(receipt));
+                return settle_receipt(receipt).await;
             }
         }
         let mut receipts = self.receipts.subscribe();
@@ -559,9 +609,10 @@ impl SessionManager {
             return Err(ClientError::Remote(ErrorCode::SessionRevoked));
         }
         if let Ok(Some(receipt)) = received {
-            return Ok(Some(receipt));
+            return settle_receipt(receipt).await;
         }
         match lookup().await {
+            Ok(Some(receipt)) => settle_receipt(receipt).await,
             Err(error) if error.recoverable() => Ok(None),
             result => result,
         }
@@ -700,6 +751,7 @@ impl SessionManager {
         let outgoing = self.outgoing.clone();
         let (history, history_rx) = mpsc::channel(8);
         let (stop, stop_rx) = oneshot::channel();
+        let (away, activity) = watch::channel(false);
         self.state.send_replace(Snapshot {
             phase: Phase::Connecting,
             user: Some(session.user.clone()),
@@ -709,6 +761,7 @@ impl SessionManager {
             cache_revision: 0,
             directory_revision: 0,
             online_user_ids: Default::default(),
+            away_user_ids: Default::default(),
             session_id: Some(session.session_id),
         });
         let api = self.api.clone();
@@ -734,7 +787,7 @@ impl SessionManager {
                     (Phase::SignedOut, None, result)
                 }
                 reason = maintain_lease(&api, token, expires_at, absolute, lease_wake) => (Phase::Ended, Some(reason), Ok(())),
-                reason = maintain_socket(&api, &session, &state, policy, &cache, history_rx, &outgoing, &notices, &receipts, socket_wake) => {
+                reason = maintain_socket(&api, &session, &state, policy, &cache, history_rx, &outgoing, &notices, &receipts, socket_wake, activity) => {
                     let phase = match reason {
                         ErrorCode::AuthRequired | ErrorCode::SessionExpired | ErrorCode::SessionRevoked => Phase::Ended,
                         _ => Phase::Blocked,
@@ -765,6 +818,7 @@ impl SessionManager {
             task,
             history,
             session,
+            away,
         });
         Ok(())
     }
@@ -860,6 +914,7 @@ async fn maintain_socket(
     notices: &broadcast::Sender<CommittedNotice>,
     receipts: &broadcast::Sender<CommandReceipt>,
     mut wake: watch::Receiver<()>,
+    activity: watch::Receiver<bool>,
 ) -> ErrorCode {
     let mut backoff = policy.backoff_min;
     loop {
@@ -877,9 +932,17 @@ async fn maintain_socket(
             )
             .await
             {
-                Ok(Ok((socket, epoch, online_user_ids))) => {
+                Ok(Ok((socket, epoch, online_user_ids, away_user_ids))) => {
+                    let presence = away_user_ids
+                        .as_ref()
+                        .map(|away| (activity.clone(), away.contains(&session.user.user_id)));
                     state.send_modify(|view| {
-                        view.online_user_ids = online_user_ids.into_iter().collect()
+                        view.online_user_ids = online_user_ids.into_iter().collect();
+                        view.away_user_ids = away_user_ids
+                            .into_iter()
+                            .flatten()
+                            .filter(|id| view.online_user_ids.contains(id))
+                            .collect();
                     });
                     diag::emit(
                         Level::Info,
@@ -902,6 +965,7 @@ async fn maintain_socket(
                         outgoing,
                         notices,
                         receipts,
+                        presence,
                     )
                     .await;
                     if state.borrow().phase == Phase::Ready {

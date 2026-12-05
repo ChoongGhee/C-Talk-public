@@ -5,9 +5,7 @@
   padding: 0;
 }
 .directory-tree .directory-children {
-  margin-inline-start: 10px;
-  padding-inline-start: 4px;
-  border-inline-start: 1px solid var(--line);
+  padding-inline-start: 15px;
 }
 .directory-branch,
 .directory-person,
@@ -20,7 +18,7 @@
 }
 .directory-branch,
 .directory-person {
-  border-radius: 7px;
+  border-radius: var(--row-radius);
 }
 .directory-branch {
   width: 100%;
@@ -42,6 +40,10 @@
 .directory-person.current {
   color: var(--accent);
   background: var(--tint);
+}
+.directory-branch:active,
+.directory-person:has(.directory-person-name:active) {
+  background: var(--fill);
 }
 .directory-person-name {
   flex: 1;
@@ -84,22 +86,4 @@
   margin: 0;
   overflow-wrap: anywhere;
   font-size: 13px;
-}
-.directory-presence {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin-inline-start: auto;
-  color: var(--muted);
-  font-size: 11px;
-  white-space: nowrap;
-}
-.directory-presence i {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--faint);
-}
-.directory-presence i.connected {
-  background: #2b9b69;
 }

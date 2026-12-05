@@ -78,6 +78,7 @@ pub(crate) async fn drive(
     outgoing: &RwLock<Option<mpsc::Sender<ctalk_protocol::Command>>>,
     notices: &broadcast::Sender<CommittedNotice>,
     receipts: &broadcast::Sender<ctalk_protocol::CommandReceipt>,
+    presence: Option<(watch::Receiver<bool>, bool)>,
 ) -> ClientError {
     observe_epoch(cache, state, ready_epoch);
     let (tx, rx) = mpsc::channel(256);
@@ -85,7 +86,7 @@ pub(crate) async fn drive(
     *outgoing.write().unwrap() = Some(sends);
     tokio::select! {
         biased;
-        error = receive(socket, tx, queued, cache, state, policy, receipts) => error,
+        error = receive(socket, tx, queued, cache, state, policy, receipts, presence) => error,
         result = synchronize(api, token, cache, state, rx, history, notices) => result.err().unwrap_or(ClientError::Network),
         error = sync_directory(api, token, cache, state) => error,
     }
@@ -138,11 +139,43 @@ async fn receive(
     state: &watch::Sender<Snapshot>,
     policy: Policy,
     receipts: &broadcast::Sender<ctalk_protocol::CommandReceipt>,
+    mut presence: Option<(watch::Receiver<bool>, bool)>,
 ) -> ClientError {
     loop {
+        let update = if let Some((activity, sent_away)) = &mut presence {
+            let away = *activity.borrow_and_update();
+            (*sent_away != away).then(|| {
+                *sent_away = away;
+                ctalk_protocol::ClientFrame::PresenceUpdate { away }
+            })
+        } else {
+            None
+        };
+        if let Some(update) = update {
+            let json = serde_json::to_string(&update).expect("presence is a boolean");
+            if !matches!(
+                timeout(
+                    policy.connect_timeout,
+                    socket.send(Message::Text(json.into()))
+                )
+                .await,
+                Ok(Ok(()))
+            ) {
+                return ClientError::Network;
+            }
+        }
         let frame = tokio::select! {
             biased;
             frame=timeout(policy.heartbeat_timeout,socket.next())=>frame,
+            changed = async {
+                match &mut presence {
+                    Some((activity, _)) => activity.changed().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if changed.is_err() { return ClientError::Network; }
+                continue;
+            }
             Some(command)=queued.recv()=>{
                 let json=match serde_json::to_string(&ctalk_protocol::ClientFrame::Command(command)){
                     Ok(json)=>json,Err(_)=>return ClientError::Protocol,
@@ -195,13 +228,23 @@ async fn receive(
                             event,
                         }
                     }
-                    Ok(ServerFrame::PresenceChanged { user_id, online }) => {
+                    Ok(ServerFrame::PresenceChanged {
+                        user_id,
+                        online,
+                        away,
+                    }) => {
                         state.send_if_modified(|view| {
-                            if online {
+                            let connected_changed = if online {
                                 view.online_user_ids.insert(user_id)
                             } else {
                                 view.online_user_ids.remove(&user_id)
-                            }
+                            };
+                            let activity_changed = if online && away {
+                                view.away_user_ids.insert(user_id)
+                            } else {
+                                view.away_user_ids.remove(&user_id)
+                            };
+                            connected_changed || activity_changed
                         });
                         continue;
                     }

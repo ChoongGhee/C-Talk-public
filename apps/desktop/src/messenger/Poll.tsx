@@ -1,73 +1,117 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { BarChart3, Check, Plus, X } from 'lucide-react'
-import { Modal } from '../ui'
 import {
   errorMessage,
   messenger,
   type Message,
   type PollSnapshot,
 } from './bridge'
+import { nativeChat, trackedCommand, type TrackedCommand } from './nativeChat'
 import { useChat } from './store'
 
 export function PollComposer({
   roomId,
+  canPublish,
   close,
   submitted,
 }: {
   roomId: string
+  canPublish: boolean
   close: () => void
   submitted: () => void
 }) {
-  const createPoll = useChat((state) => state.createPoll)
+  const native = useChat((state) => state.native)
+  const createRelayPoll = useChat((state) => state.createRelayPoll)
   const [title, setTitle] = useState('')
   const [options, setOptions] = useState([
     { id: 0, label: '' },
     { id: 1, label: '' },
   ])
   const nextId = useRef(2)
+  const optionRows = useRef<HTMLDivElement>(null)
   const submitting = useRef(false)
+  const [attempt, setAttempt] = useState<TrackedCommand | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const locked = busy || Boolean(attempt)
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!canPublish || submitting.current) return
+    const labels = options.map((option) => option.label.trim())
+    const question = title.trim()
+    if (!question || labels.some((label) => !label)) {
+      setError('제목과 모든 선택지를 입력해 주세요.')
+      return
+    }
+    if (new Set(labels).size !== labels.length) {
+      setError('선택지는 서로 달라야 합니다.')
+      return
+    }
+    submitting.current = true
+    setBusy(true)
+    setError('')
+    try {
+      if (native) {
+        const previous = attempt ?? await nativeChat.pendingPoll(roomId, question, labels)
+        const command = previous ?? trackedCommand(roomId, 'poll.create', {
+          messageId: crypto.randomUUID(),
+          title: question,
+          options: labels.map((label) => ({ optionId: crypto.randomUUID(), label })),
+        })
+        setAttempt(command)
+        const receipt = await nativeChat.track(command, Boolean(previous))
+        if (!receipt) return
+        if (receipt.outcome === 'rejected') {
+          setAttempt(null)
+          setError('투표 게시가 거부되었습니다.' + (receipt.error ? ' ' + receipt.error.code : ''))
+          return
+        }
+      } else {
+        await createRelayPoll(roomId, question, labels)
+      }
+      submitted()
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      submitting.current = false
+      setBusy(false)
+    }
+  }
+
   return (
-    <Modal title="투표 만들기" close={close}>
-      <form
-        onSubmit={async (event) => {
+    <form
+      className="poll-composer"
+      aria-labelledby="poll-composer-title"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing && !submitting.current) {
           event.preventDefault()
-          if (submitting.current) return
-          const labels = options.map((option) => option.label.trim())
-          if (!title.trim() || labels.some((label) => !label)) {
-            setError('제목과 모든 선택지를 입력해 주세요.')
-            return
-          }
-          if (new Set(labels).size !== labels.length) {
-            setError('선택지는 서로 달라야 합니다.')
-            return
-          }
-          submitting.current = true
-          setBusy(true)
-          setError('')
-          try {
-            await createPoll(roomId, title, labels)
-            submitted()
-          } catch (cause) {
-            setError(errorMessage(cause))
-          } finally {
-            submitting.current = false
-            setBusy(false)
-          }
-        }}
-      >
-        <label>
-          제목
-          <input
-            autoFocus
-            value={title}
-            maxLength={200}
-            onChange={(event) => setTitle(event.target.value)}
-          />
-        </label>
-        <fieldset>
-          <legend>선택지</legend>
+          event.stopPropagation()
+          close()
+        }
+      }}
+      onSubmit={(event) => void submit(event)}
+    >
+      <header className="poll-composer-head">
+        <h2 id="poll-composer-title"><BarChart3 size={16} /> 투표 만들기</h2>
+        <small className="muted">단일 선택</small>
+      </header>
+      <label>
+        제목
+        <input
+          autoFocus
+          value={title}
+          maxLength={200}
+          readOnly={locked}
+          onChange={(event) => {
+            setTitle(event.target.value)
+            setError('')
+          }}
+        />
+      </label>
+      <fieldset>
+        <legend>선택지</legend>
+        <div className="poll-option-list" ref={optionRows}>
           {options.map((option, index) => (
             <div className="poll-option-input" key={option.id}>
               <input
@@ -75,7 +119,9 @@ export function PollComposer({
                 placeholder={'선택지 ' + (index + 1)}
                 maxLength={100}
                 value={option.label}
-                onChange={(event) =>
+                readOnly={locked}
+                onChange={(event) => {
+                  setError('')
                   setOptions(
                     options.map((item) =>
                       item.id === option.id
@@ -83,58 +129,64 @@ export function PollComposer({
                         : item,
                     ),
                   )
-                }
+                }}
               />
               <button
                 type="button"
                 className="icon"
                 aria-label={'선택지 ' + (index + 1) + ' 삭제'}
-                disabled={options.length <= 2}
-                onClick={() =>
+                disabled={locked || options.length <= 2}
+                onClick={() => {
+                  setError('')
                   setOptions(options.filter((item) => item.id !== option.id))
-                }
+                }}
               >
                 <X size={15} />
               </button>
             </div>
           ))}
-        </fieldset>
-        <button
-          type="button"
-          className="secondary"
-          disabled={options.length >= 12}
-          onClick={() =>
-            setOptions([...options, { id: nextId.current++, label: '' }])
-          }
-        >
-          <Plus size={14} />
-          선택지 추가
+        </div>
+      </fieldset>
+      <button
+        type="button"
+        className="secondary"
+        disabled={locked || options.length >= 12}
+        onClick={() => {
+          setError('')
+          setOptions([...options, { id: nextId.current++, label: '' }])
+          requestAnimationFrame(() => optionRows.current?.lastElementChild?.querySelector('input')?.focus())
+        }}
+      >
+        <Plus size={14} />
+        선택지 추가
+      </button>
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+      {busy ? <p className="muted" role="status">투표 게시 결과를 확인하는 중입니다.</p>
+        : attempt ? <p className="muted" role="status">결과를 다시 확인하면 같은 요청을 조회합니다.</p>
+        : !canPublish && <p className="muted" role="status">연결되면 투표를 게시할 수 있습니다.</p>}
+      <footer>
+        <button type="button" className="secondary" disabled={busy} onClick={close}>
+          취소
         </button>
-        {error && (
-          <p className="error" role="alert">
-            {error}
-          </p>
-        )}
-        <footer>
-          <button type="button" className="secondary" onClick={close}>
-            취소
-          </button>
-          <button className="primary" disabled={busy}>
-            투표 게시
-          </button>
-        </footer>
-      </form>
-    </Modal>
+        <button type="submit" className="primary" disabled={busy || !canPublish} aria-busy={busy}>
+          {!busy && attempt ? '게시 결과 확인' : '투표 게시'}
+        </button>
+      </footer>
+    </form>
   )
 }
 
 export function PollCard({ message }: { message: Message }) {
+  const connected = useChat((state) => !state.native || state.online)
   const change = useChat((state) => state.changes['poll:' + message.id])
   const [poll, setPoll] = useState<PollSnapshot | null>(null)
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
   const updating = useRef(false)
-  const [busy, setBusy] = useState(false)
   useEffect(() => {
     let current = true
     void messenger
@@ -148,12 +200,11 @@ export function PollCard({ message }: { message: Message }) {
     return () => {
       current = false
     }
-  }, [message.roomId, message.id, message.delivery, change, refresh])
+  }, [message.roomId, message.id, message.delivery, change, refresh, connected])
 
   async function submit(option?: string | null) {
     if (updating.current) return
     updating.current = true
-    setBusy(true)
     setError('')
     try {
       if (option === undefined)
@@ -163,14 +214,12 @@ export function PollCard({ message }: { message: Message }) {
       setError(errorMessage(cause))
     } finally {
       updating.current = false
-      setBusy(false)
       setRefresh((value) => value + 1)
     }
   }
 
   const total =
     poll?.options.reduce((count, option) => count + option.count, 0) ?? 0
-  const queued = poll?.ownDelivery === 'pending'
   return (
     <section className="poll-card" aria-label="투표">
       <div className="poll-tag">
@@ -189,7 +238,7 @@ export function PollCard({ message }: { message: Message }) {
                 key={option.id}
                 aria-pressed={poll.mine === option.id}
                 className={poll.mine === option.id ? 'voted' : ''}
-                disabled={!poll.canVote || busy || queued}
+                disabled={!poll.canVote || !connected}
                 onClick={() => void submit(option.id)}
               >
                 <span
@@ -200,7 +249,7 @@ export function PollCard({ message }: { message: Message }) {
                 />
                 <span className="option-label">
                   {poll.mine === option.id ? <Check size={13} /> : <i />}
-                  {option.label}
+                  <span>{option.label}</span>
                 </span>
                 <b>{option.count}표</b>
               </button>
@@ -210,31 +259,18 @@ export function PollCard({ message }: { message: Message }) {
             <span>{total}명 참여</span>
             <div className="poll-actions">
               {poll.canVote && poll.mine && (
-                <button
-                  disabled={busy || queued}
-                  onClick={() => void submit(null)}
-                >
+                <button disabled={!connected} onClick={() => void submit(null)}>
                   투표 취소
                 </button>
               )}
               {poll.canClose && (
-                <button disabled={busy || queued} onClick={() => void submit()}>
+                <button disabled={!connected} onClick={() => void submit()}>
                   투표 종료
                 </button>
               )}
             </div>
           </footer>
         </>
-      )}
-      {queued && (
-        <small className="muted" role="status">
-          투표 변경 전송 대기
-        </small>
-      )}
-      {poll?.ownDelivery === 'failed' && (
-        <small className="error" role="status">
-          투표 변경 전송 실패
-        </small>
       )}
       {error && (
         <small className="error" role="alert">

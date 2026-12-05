@@ -451,6 +451,7 @@ async fn run_socket(state: AppState, token: TokenKey, mut socket: WebSocket) {
             session_id,
             membership_version,
             online_user_ids: vec![],
+            away_user_ids: None,
         },
     )
     .await
@@ -570,7 +571,7 @@ async fn serve_socket(
                             }
                             ServerFrame::Ack { receipt }
                         }
-                        Err(_) => {
+                        Ok(ctalk_protocol::ClientFrame::PresenceUpdate { .. }) | Err(_) => {
                             let command_id=serde_json::from_str::<Value>(&text).ok()
                                 .and_then(|json|json.get("commandId")?.as_str()?.parse().ok());
                             ServerFrame::Error{command_id,error:ErrorBody{code:ErrorCode::InvalidRequest,message:"Invalid command".into(),retryable:false}}

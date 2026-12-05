@@ -10,20 +10,20 @@ type Options = {
   desktopNotifications: boolean
   notificationSound: boolean
 }
-type SettingsView = {
+type DesktopPreferences = {
   options: Options
   roomNotifications: boolean | null
   trayAvailable: boolean
 }
 
 export function DesktopSettings({ roomId }: { roomId?: string }) {
-  const [settings, setSettings] = useState<SettingsView | null>(null)
+  const [settings, setSettings] = useState<DesktopPreferences | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
     let live = true
-    void invoke<SettingsView>('desktop_settings', { roomId }).then((current) => {
+    void invoke<DesktopPreferences>('desktop_settings', { roomId }).then((current) => {
       if (live) setSettings(current)
     }).catch((cause) => { if (live) setError(errorMessage(cause)) })
     return () => { live = false }
@@ -34,7 +34,7 @@ export function DesktopSettings({ roomId }: { roomId?: string }) {
     setBusy(true)
     setError('')
     setSettings({ ...settings, ...change })
-    try { setSettings(await invoke<SettingsView>('desktop_settings', { roomId, ...change })) }
+    try { setSettings(await invoke<DesktopPreferences>('desktop_settings', { roomId, ...change })) }
     catch (cause) {
       setSettings(settings)
       setError(errorMessage(cause))
@@ -50,17 +50,18 @@ export function DesktopSettings({ roomId }: { roomId?: string }) {
     </label>
   }
 
-  return <div className="desktop-settings">
-    <fieldset>
-      <legend>일반</legend>
+  return <>
+    <section className="settings-section desktop-settings" aria-labelledby="settings-startup">
+      <h3 id="settings-startup">시작 및 시스템 트레이</h3>
       <StartupSetting />
+      {!settings && !error && <p className="muted" role="status">환경설정을 불러오는 중…</p>}
       {toggle('showTray', '시스템 트레이 아이콘 표시')}
       {toggle('closeToTray', '창을 닫아도 시스템 트레이에서 실행', !settings?.options.showTray || !settings?.trayAvailable)}
       {settings?.options.showTray && !settings.trayAvailable &&
         <p role="status">트레이 아이콘을 등록할 수 없습니다. 창을 닫으면 앱이 종료됩니다.</p>}
-    </fieldset>
-    {settings && <fieldset>
-      <legend>알림</legend>
+    </section>
+    {settings && <section className="settings-section desktop-settings" aria-labelledby="settings-notifications">
+      <h3 id="settings-notifications">알림</h3>
       {toggle('desktopNotifications', '데스크톱 알림 표시')}
       {toggle('notificationSound', '알림 소리 사용', !settings.options.desktopNotifications)}
       {toggle('unreadBadge', '트레이에 미확인 메시지 표시', !settings.options.showTray)}
@@ -69,7 +70,7 @@ export function DesktopSettings({ roomId }: { roomId?: string }) {
           onChange={(event) => void save({ roomNotifications: event.target.checked })} />
         현재 대화방 알림 허용
       </label>}
-    </fieldset>}
-    {error && <p className="error" role="alert">{error}</p>}
-  </div>
+    </section>}
+    {error && <p className="error settings-error" role="alert">{error}</p>}
+  </>
 }

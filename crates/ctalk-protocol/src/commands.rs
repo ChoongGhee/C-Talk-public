@@ -99,6 +99,8 @@ impl CommandBody {
 pub enum ClientFrame {
     #[serde(rename = "command")]
     Command(Command),
+    #[serde(rename = "presence.update")]
+    PresenceUpdate { away: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

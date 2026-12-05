@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -6,118 +7,25 @@ import {
   useState,
 } from 'react'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
-import { ArrowDown, Copy, Info } from 'lucide-react'
+import { ArrowDown } from 'lucide-react'
 import { Modal } from '../ui'
 import { deliveryLabels, MessageRow } from './MessageRow'
-import { errorMessage, type Message } from './bridge'
+import type { Message } from './bridge'
 import { useChat } from './store'
-import { nativeChat } from './nativeChat'
 import { MessageEditor, newEditDraft, type EditDraft } from './MessageEditor'
+import { MessageMenu } from './MessageMenu'
+import type { RoomTool } from './RoomPanel'
 
 const date = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'full' })
 
-function MessageMenu({
-  anchor,
-  message,
-  close,
-  details,
-  startEdit,
-  editorOpen,
-}: {
-  anchor: HTMLButtonElement
-  message: Message
-  close: () => void
-  details: () => void
-  startEdit: () => void
-  editorOpen: boolean
-}) {
-  const ref = useRef<HTMLDivElement>(null)
-  const [status, setStatus] = useState('')
-  const [confirmDelete, setConfirmDelete] = useState(false)
-  const canModify = useChat((state) => state.native && state.online
-    && !message.imported && state.user?.id === message.senderId && state.rooms.find((room) => room.id === message.roomId)?.archived === false)
-  async function deleteMessage() {
-    setStatus('')
-    try {
-      await nativeChat.command(message.roomId, 'message.delete', { messageId: message.id })
-      close()
-    } catch (error) { setStatus(errorMessage(error)) }
-  }
-  useLayoutEffect(() => {
-    const menu = ref.current!
-    const rect = anchor.getBoundingClientRect()
-    menu.style.left =
-      Math.max(
-        6,
-        Math.min(
-          rect.right - menu.offsetWidth,
-          innerWidth - menu.offsetWidth - 6,
-        ),
-      ) + 'px'
-    menu.style.top =
-      (rect.bottom + menu.offsetHeight + 8 <= innerHeight
-        ? rect.bottom + 4
-        : Math.max(6, rect.top - menu.offsetHeight - 4)) + 'px'
-    menu.querySelector('button')?.focus()
-  }, [anchor])
-  useEffect(() => {
-    const outside = (event: PointerEvent) => {
-      if (
-        !ref.current?.contains(event.target as Node) &&
-        !anchor.contains(event.target as Node)
-      )
-        close()
-    }
-    document.addEventListener('pointerdown', outside)
-    window.addEventListener('resize', close)
-    return () => {
-      document.removeEventListener('pointerdown', outside)
-      window.removeEventListener('resize', close)
-    }
-  }, [anchor, close])
-  return (
-    <div
-      className="floating more"
-      ref={ref}
-      role="group"
-      aria-label="메시지 메뉴"
-      onKeyDown={(event) => {
-        if (event.key === 'Escape') {
-          event.preventDefault()
-          close()
-        }
-      }}
-    >
-      <button
-        onClick={async () => {
-          try {
-            await navigator.clipboard.writeText(message.text)
-            close()
-          } catch {
-            setStatus('클립보드 접근이 제한됐습니다.')
-          }
-        }}
-      >
-        <Copy size={15} />
-        본문 복사
-      </button>
-      <button onClick={details}>
-        <Info size={15} />
-        메시지 정보
-      </button>
-      {canModify && message.delivery === 'sent' && !message.deleted && (
-        <>
-          {!message.isPoll && <button disabled={editorOpen} onClick={startEdit}>메시지 수정</button>}
-          <button onClick={() => setConfirmDelete(true)}>메시지 삭제</button>
-          {confirmDelete && <button onClick={() => void deleteMessage()}>삭제 확인</button>}
-        </>
-      )}
-      {status && <small role="status">{status}</small>}
-    </div>
-  )
+function canGroup(previous: Message, next: Message) {
+  const elapsed = next.sentAt - previous.sentAt
+  return !previous.system && !next.system && !previous.deleted && !next.deleted
+    && previous.senderId === next.senderId && previous.imported === next.imported
+    && elapsed >= 0 && elapsed <= 5 * 60_000
 }
 
-export function Timeline() {
+export const Timeline = memo(function Timeline({ tool }: { tool: RoomTool | null }) {
   const rows = useChat((state) => state.rows)
   const before = useChat((state) => state.before)
   const after = useChat((state) => state.after)
@@ -135,6 +43,8 @@ export function Timeline() {
   const scroller = useRef<HTMLElement | null>(null)
   const readTimer = useRef<number>(0)
   const readCycle = useRef(0)
+  const previousTool = useRef(tool)
+  const readingAllowed = useRef(!tool)
   const [bottom, setBottom] = useState(true)
   const [popup, setPopup] = useState<{
     message: Message
@@ -142,12 +52,22 @@ export function Timeline() {
   } | null>(null)
   const [info, setInfo] = useState<Message | null>(null)
   const [edit, setEdit] = useState<EditDraft | null>(null)
+  useLayoutEffect(() => {
+    if (previousTool.current !== tool) {
+      readingAllowed.current = false
+      readCycle.current += 1
+      window.clearTimeout(readTimer.current)
+    }
+    previousTool.current = tool
+  }, [tool])
+
   const scheduleRead = useCallback(() => {
     const cycle = ++readCycle.current
     window.clearTimeout(readTimer.current)
     async function check(retries: number) {
       const viewport = scroller.current
-      if (!viewport || document.hidden || !document.hasFocus() || document.querySelector('dialog[open]')) return
+      if (!viewport || viewport.closest('[inert]') || !readingAllowed.current || document.hidden || !document.hasFocus()
+        || document.querySelector('dialog[open]') || document.activeElement?.closest('.room-tool')) return
       const bounds = viewport.getBoundingClientRect()
       const entries = viewport.querySelectorAll<HTMLElement>('[data-read-seq]')
       for (let index = entries.length - 1; index >= 0; index--) {
@@ -164,15 +84,29 @@ export function Timeline() {
     }
     readTimer.current = window.setTimeout(() => void check(3), 120)
   }, [roomId])
+  function readFromTimeline() {
+    readingAllowed.current = true
+    scheduleRead()
+  }
   useEffect(() => {
-    window.addEventListener('focus', scheduleRead)
-    document.addEventListener('focusin', scheduleRead)
+    const focusTimeline = (event: FocusEvent) => {
+      if (event.target instanceof Node && scroller.current?.contains(event.target)) {
+        readingAllowed.current = true
+        scheduleRead()
+      }
+    }
+    const focusWindow = () => {
+      if (!previousTool.current) readingAllowed.current = true
+      scheduleRead()
+    }
+    window.addEventListener('focus', focusWindow)
+    document.addEventListener('focusin', focusTimeline)
     document.addEventListener('visibilitychange', scheduleRead)
     return () => {
       readCycle.current += 1
       window.clearTimeout(readTimer.current)
-      window.removeEventListener('focus', scheduleRead)
-      document.removeEventListener('focusin', scheduleRead)
+      window.removeEventListener('focus', focusWindow)
+      document.removeEventListener('focusin', focusTimeline)
       document.removeEventListener('visibilitychange', scheduleRead)
     }
   }, [scheduleRead])
@@ -213,7 +147,7 @@ export function Timeline() {
     )
 
   return (
-    <div className="timeline" aria-label="메시지 이력" onPointerUp={scheduleRead}>
+    <div className="timeline" aria-label="메시지 이력" onPointerUp={readFromTimeline} onWheel={readFromTimeline}>
       {before !== null && (
         <button
           className="older"
@@ -254,11 +188,17 @@ export function Timeline() {
               </p>
             </div>
           }
+          const grouped = Boolean(previous && !heading && canGroup(previous, message))
+          const next = rows[index - firstIndex + 1]
+          const continues = next && canGroup(message, next) && date.format(next.sentAt) === day ? next : undefined
           return (
             <MessageRow
               message={message}
               showMenu={showMenu}
               day={heading}
+              grouped={grouped}
+              groupEnd={!continues}
+              nextSentPosition={continues?.delivery === 'sent' ? continues.position : undefined}
               editor={edit?.id === message.id && !message.deleted ? <MessageEditor message={message}
                 draft={edit} update={(change) => setEdit((current) => current?.id === message.id ? change(current) : current)} />
                 : undefined}
@@ -311,4 +251,4 @@ export function Timeline() {
       )}
     </div>
   )
-}
+})

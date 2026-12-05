@@ -179,6 +179,9 @@ pub enum ServerFrame {
         membership_version: Seq,
         #[serde(default)]
         online_user_ids: Vec<Uuid>,
+        // Absent on servers that only support online/offline presence.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        away_user_ids: Option<Vec<Uuid>>,
     },
     #[serde(rename = "session.ended")]
     SessionEnded { reason: ErrorCode },
@@ -190,7 +193,12 @@ pub enum ServerFrame {
         event: Box<RoomEvent>,
     },
     #[serde(rename = "presence.changed")]
-    PresenceChanged { user_id: Uuid, online: bool },
+    PresenceChanged {
+        user_id: Uuid,
+        online: bool,
+        #[serde(default)]
+        away: bool,
+    },
     #[serde(rename = "room.read.changed")]
     RoomReadChanged {
         room_id: Uuid,

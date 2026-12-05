@@ -126,20 +126,25 @@ export function ConnectionPanel({ network }: { network: NetworkUpdate }) {
               <label>새 비밀번호 확인<input type="password" autoComplete="new-password" required disabled={busy}
                 value={confirmation} onChange={(event) => setConfirmation(event.target.value)} /></label>
             </>}
-            <button className="primary" disabled={busy || !account.trim() || !password}>
-              {changing ? '비밀번호 변경' : '로그인'}</button>
-            {changing && <button type="button" className="secondary" disabled={busy} onClick={() => {
-              setChanging(false)
-              setError('')
-              setPassword('')
-              setNewPassword('')
-              setConfirmation('')
-            }}>로그인으로 돌아가기</button>}
+            <div className="connection-actions">
+              <button className="primary" aria-busy={operation === 'submit'} disabled={busy || !account.trim() || !password}>
+                {operation === 'submit' ? (changing ? '변경 중…' : '로그인 중…') : (changing ? '비밀번호 변경' : '로그인')}
+              </button>
+              {changing && <button type="button" className="secondary" disabled={busy} onClick={() => {
+                setChanging(false)
+                setError('')
+                setPassword('')
+                setNewPassword('')
+                setConfirmation('')
+              }}>로그인으로 돌아가기</button>}
+            </div>
           </form>
         )}
-        {snapshot && <button className="secondary" type="button" disabled={busy}
-          onClick={() => void checkServer()}>서버 연결 확인</button>}
-        <DiagnosticsButton />
+        <div className="connection-tools">
+          {snapshot && <button className="secondary" type="button" aria-busy={operation === 'check'} disabled={busy}
+            onClick={() => void checkServer()}>{operation === 'check' ? '연결 확인 중…' : '서버 연결 확인'}</button>}
+          <DiagnosticsButton />
+        </div>
       </section>
     </main>
   )

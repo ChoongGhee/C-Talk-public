@@ -533,7 +533,7 @@ impl ServerApiClient {
         token: &str,
         session_id: Uuid,
         request_id: Uuid,
-    ) -> Result<(Socket, Seq, Vec<Uuid>), ClientError> {
+    ) -> Result<(Socket, Seq, Vec<Uuid>, Option<Vec<Uuid>>), ClientError> {
         let mut address = self.url(WS_PATH);
         address
             .set_scheme("wss")
@@ -604,8 +604,9 @@ impl ServerApiClient {
                         session_id: received,
                         membership_version,
                         online_user_ids,
+                        away_user_ids,
                     }) if received == session_id => {
-                        return Ok((socket, membership_version, online_user_ids))
+                        return Ok((socket, membership_version, online_user_ids, away_user_ids))
                     }
                     Ok(ServerFrame::SessionEnded { reason }) => {
                         return Err(ClientError::Remote(reason))

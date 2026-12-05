@@ -86,7 +86,7 @@ export function MessageEditor({ message, draft, update }: {
       </small>}
       <div className="message-editor-actions">
         <button type="button" className="secondary" disabled={draft.saving} onClick={() => update(() => null)}>취소</button>
-        <button type="submit" className="primary" disabled={!canSave}>수정 저장</button>
+        <button type="submit" className="primary" aria-busy={draft.saving} disabled={!canSave}>수정 저장</button>
       </div>
     </form>
   )

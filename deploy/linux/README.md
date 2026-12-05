@@ -2,7 +2,7 @@
 
 Windows 클라이언트는 승인된 내부망의 서버 주소와 서비스 포트로 HTTPS와 WSS에 연결한다. 로컬 PostgreSQL은 루프백에서만 수신한다. 외부 PostgreSQL을 사용하면 C:Talk 서버에서만 DB에 연결할 수 있도록 접근을 제한한다. 설치가 끝난 서버는 GitHub나 인터넷에 연결하지 않아도 동작한다.
 
-| 구성 요소 | v0.2.6 Linux x86_64 지원 범위 |
+| 구성 요소 | Linux x86_64 지원 범위 |
 | --- | --- |
 | 서버 바이너리 | 정적 MUSL ELF. 시스템 GLIBC 및 OpenSSL 공유 라이브러리에 의존하지 않음 |
 | systemd 229–231 | `Type=simple`, `ProtectSystem=full`, 서비스 계정 전용 pgpass |

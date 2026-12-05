@@ -1,5 +1,6 @@
-import { memo, useMemo, useState, type Ref } from 'react'
-import { Hash, Layers2, ListFilter, LockKeyhole, Plus, Search, Users, X } from 'lucide-react'
+import { memo, useMemo, useState, type RefObject } from 'react'
+import { Hash, Layers2, ListFilter, LockKeyhole, Plus, Users } from 'lucide-react'
+import { IconButton, SearchField } from '../ui'
 import type { Room } from './bridge'
 import type { RoomPreview } from './nativeChat'
 import { useChat } from './store'
@@ -50,7 +51,7 @@ export const RoomList = memo(function RoomList({ previews, select, createGroup, 
   previews: Record<string, RoomPreview>
   select: (roomId: string) => void
   createGroup?: () => void
-  searchRef: Ref<HTMLInputElement>
+  searchRef: RefObject<HTMLInputElement | null>
   hasPeer: boolean
 }) {
   const rooms = useChat((state) => state.rooms)
@@ -66,22 +67,18 @@ export const RoomList = memo(function RoomList({ previews, select, createGroup, 
   }, [rooms, unread, previews, filter, query])
   return <>
     <div className="room-list-tools">
-      <label className="room-search">
-        <Search size={15} />
-        <input ref={searchRef} placeholder="대화방 검색" aria-label="대화방 검색"
-          value={query} onChange={(event) => setQuery(event.target.value)} />
-        {query && <button type="button" className="clear" aria-label="대화방 검색 지우기"
-          onClick={() => setQuery('')}><X size={13} /></button>}
-      </label>
-      {createGroup && <button type="button" className="icon" disabled={!online} onClick={createGroup}
-        title="새 그룹 대화" aria-label="새 그룹 대화"><Plus size={17} /></button>}
-      <button type="button" className={'icon' + (filter ? ' selected' : '')} aria-label="읽지 않은 방만 보기"
-        title="읽지 않은 방만 보기" aria-pressed={filter} onClick={() => setFilter(!filter)}><ListFilter size={17} /></button>
+      <SearchField label="대화방 검색" value={query} onChange={setQuery} inputRef={searchRef} />
+      {createGroup && <IconButton label="새 그룹 대화" disabled={!online} onClick={createGroup}>
+        <Plus size={17} />
+      </IconButton>}
+      <IconButton className={'icon' + (filter ? ' selected' : '')} label="읽지 않은 방만 보기"
+        aria-pressed={filter} onClick={() => setFilter(!filter)}><ListFilter size={17} /></IconButton>
     </div>
     <div className="room-groups">
       {visible.map((room) => <RoomRow key={room.id} room={room} preview={previews[room.id]}
         unread={unread[room.id] ?? 0} current={!hasPeer && roomId === room.id} onSelect={select} />)}
-      {!visible.length && <p className="empty">{query.trim() ? '검색 결과가 없습니다.' : '표시할 대화방이 없습니다.'}</p>}
+      {!visible.length && <p className="empty" role="status">{query.trim() ? '검색 결과가 없습니다.'
+        : filter ? '읽지 않은 대화방이 없습니다.' : '표시할 대화방이 없습니다.'}</p>}
     </div>
   </>
 })

@@ -4,6 +4,7 @@ use std::{
     ffi::c_void,
     ptr,
     sync::{Arc, OnceLock, Weak},
+    time::Duration,
 };
 use tauri::{AppHandle, Manager};
 use tauri_winrt_notification::{Sound, Toast};
@@ -12,6 +13,8 @@ use windows_sys::Win32::{
         PowerRegisterSuspendResumeNotification, PowerUnregisterSuspendResumeNotification,
         DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS,
     },
+    System::SystemInformation::GetTickCount,
+    UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
     UI::Shell::ShellExecuteW,
     UI::WindowsAndMessaging::{DEVICE_NOTIFY_CALLBACK, PBT_APMRESUMEAUTOMATIC},
 };
@@ -20,6 +23,66 @@ use winreg::{enums::HKEY_CURRENT_USER, RegKey};
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const STARTUP_NAME: &str = "CTalk";
 pub(super) const STARTUP_FLAG: &str = "--autostart";
+const AWAY_AFTER_MS: u32 = 5 * 60 * 1_000;
+const PRESENCE_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
+
+fn idle_is_away(now: u32, last_input: u32) -> bool {
+    now.wrapping_sub(last_input) >= AWAY_AFTER_MS
+}
+
+fn input_is_idle() -> Option<bool> {
+    let mut last = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // Both values are Windows uptime ticks. No input contents are read.
+    unsafe { (GetLastInputInfo(&mut last) != 0).then(|| idle_is_away(GetTickCount(), last.dwTime)) }
+}
+
+pub(super) fn start_presence_monitor(manager: &Arc<SessionManager>) {
+    let mut snapshots = manager.subscribe();
+    let manager = Arc::downgrade(manager);
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let session_id = match snapshots.wait_for(|view| view.session_id.is_some()).await {
+                Ok(view) => view.session_id.unwrap(),
+                Err(_) => return,
+            };
+            let mut samples = tokio::time::interval(PRESENCE_SAMPLE_INTERVAL);
+            samples.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut last = None;
+            loop {
+                tokio::select! {
+                    biased;
+                    changed = async {
+                        snapshots.wait_for(|view| view.session_id != Some(session_id)).await.map(drop)
+                    } => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        break;
+                    }
+                    _ = samples.tick() => {
+                        if let Some(away) = input_is_idle().filter(|away| Some(*away) != last) {
+                            let Some(manager) = manager.upgrade() else { return };
+                            manager.set_away(session_id, away).await;
+                            last = Some(away);
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+#[test]
+fn detects_five_minutes_idle_and_handles_uptime_wrap() {
+    let last = u32::MAX - 80;
+    assert!(!idle_is_away(last.wrapping_add(AWAY_AFTER_MS - 1), last));
+    assert!(idle_is_away(last.wrapping_add(AWAY_AFTER_MS), last));
+    assert!(!idle_is_away(10, 9));
+}
 
 pub(super) fn is_foreground(window: &tauri::WebviewWindow) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -121,6 +184,16 @@ fn read_startup() -> std::io::Result<bool> {
 
 #[tauri::command]
 pub(super) fn windows_autostart(enabled: Option<bool>) -> Result<bool, IpcError> {
+    if cfg!(feature = "multi-client-test") {
+        return if enabled.is_none() {
+            Ok(false)
+        } else {
+            Err(IpcError {
+                code: "autostart",
+                message: "로컬 테스트에서는 Windows 자동 실행을 변경할 수 없습니다.".into(),
+            })
+        };
+    }
     let apply = || -> std::io::Result<bool> {
         if let Some(enabled) = enabled {
             let root = RegKey::predef(HKEY_CURRENT_USER);

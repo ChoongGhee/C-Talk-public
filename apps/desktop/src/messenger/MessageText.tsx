@@ -54,11 +54,12 @@ export function MessageText({ message, userId }: { message: Message; userId?: st
     <span className="message-text">
       {chars && message.mentions.map((mention) => {
         const prefix = chars.slice(offset, mention.start).join('')
+        const mine = mention.userId === userId
         offset = mention.end
         return <span key={mention.start}>
           {links(prefix, open)}
-          <mark data-user-id={mention.userId} className={mention.userId === userId ? 'mentioned-me' : undefined}
-            title={'계정 ' + mention.userId}>{chars.slice(mention.start, mention.end).join('')}</mark>
+          <mark className={mine ? 'mentioned-me' : undefined}
+            title={mine ? '나를 멘션했습니다' : undefined}>{chars.slice(mention.start, mention.end).join('')}</mark>
         </span>
       })}
       {links(chars ? chars.slice(offset).join('') : message.text, open)}

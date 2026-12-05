@@ -46,9 +46,9 @@ export function QuickReactionsSettings() {
   const save = useReactionPreferences((state) => state.save)
   const [choices, setChoices] = useState(saved)
   return (
-    <fieldset className="quick-settings">
-      <legend>빠른 반응 5개</legend>
-      <div>
+    <section className="settings-section" aria-labelledby="settings-reactions">
+      <h3 id="settings-reactions">빠른 반응 5개</h3>
+      <div className="quick-settings">
         {choices.map((choice, index) => (
           <select
             key={index}
@@ -79,18 +79,13 @@ export function QuickReactionsSettings() {
       >
         빠른 반응 저장
       </button>
-    </fieldset>
+    </section>
   )
 }
 
-export function ReactionPicker({
-  active,
-  choose,
-  close,
-}: {
-  active: Set<string>
-  choose: (id: string) => void
-  close: () => void
+export function EmojiPalette({ active, choose }: {
+  active?: ReadonlySet<string>
+  choose: (item: (typeof catalog)[number]) => void
 }) {
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('')
@@ -103,7 +98,7 @@ export function ReactionPicker({
       ),
   )
   return (
-    <Modal title="전체 리액션" close={close}>
+    <>
       <input
         autoFocus
         aria-label="이모지 검색"
@@ -111,9 +106,10 @@ export function ReactionPicker({
         value={query}
         onChange={(event) => setQuery(event.target.value)}
       />
-      <div className="emoji-categories" aria-label="이모지 카테고리">
+      <div className="emoji-categories" role="group" aria-label="이모지 카테고리">
         {['', ...categories].map((value) => (
           <button
+            type="button"
             key={value}
             aria-pressed={category === value}
             onClick={() => setCategory(value)}
@@ -123,14 +119,15 @@ export function ReactionPicker({
         ))}
       </div>
       {matches.length ? (
-        <div className="emoji-grid">
+        <div className="emoji-grid" role="group" aria-label="이모지 목록">
           {matches.map((item) => (
             <button
+              type="button"
               key={item.id}
               aria-label={item.label}
               title={item.label}
-              aria-pressed={active.has(item.id)}
-              onClick={() => choose(item.id)}
+              aria-pressed={active?.has(item.id)}
+              onClick={() => choose(item)}
             >
               {item.emoji}
             </button>
@@ -139,6 +136,18 @@ export function ReactionPicker({
       ) : (
         <p className="muted">검색 결과가 없습니다.</p>
       )}
+    </>
+  )
+}
+
+export function ReactionPicker({ active, choose, close }: {
+  active: ReadonlySet<string>
+  choose: (id: string) => void
+  close: () => void
+}) {
+  return (
+    <Modal title="전체 리액션" close={close}>
+      <EmojiPalette active={active} choose={(item) => choose(item.id)} />
     </Modal>
   )
 }

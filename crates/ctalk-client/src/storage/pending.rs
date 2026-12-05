@@ -98,12 +98,13 @@ pub(super) fn receipt(tx: &Transaction<'_>, receipt: &CommandReceipt) -> Result<
         return Err(StoreError::Invalid);
     }
     if receipt.outcome == Outcome::Rejected {
-        tx.execute(
-            "UPDATE pending_messages SET state='failed',receipt=?2 WHERE command_id=?1",
+        let changed = tx.execute(
+            "UPDATE pending_messages SET state='failed',receipt=?2
+             WHERE command_id=?1 AND (state<>'failed' OR receipt IS NOT ?2)",
             params![id, serde_json::to_string(receipt)?],
         )?;
         return Ok(Applied {
-            changed: true,
+            changed: changed != 0,
             gap: false,
             ..Applied::default()
         });
@@ -134,16 +135,17 @@ pub(super) fn receipt(tx: &Transaction<'_>, receipt: &CommandReceipt) -> Result<
         (_, None) => true,
         _ => return Err(StoreError::Invalid),
     };
-    if applied {
-        tx.execute("DELETE FROM pending_messages WHERE command_id=?1", [id])?;
+    let changed = if applied {
+        tx.execute("DELETE FROM pending_messages WHERE command_id=?1", [id])?
     } else {
         tx.execute(
-            "UPDATE pending_messages SET state='sent',receipt=?2 WHERE command_id=?1",
+            "UPDATE pending_messages SET state='sent',receipt=?2
+             WHERE command_id=?1 AND (state<>'sent' OR receipt IS NOT ?2)",
             params![id, serde_json::to_string(receipt)?],
-        )?;
-    }
+        )?
+    };
     Ok(Applied {
-        changed: true,
+        changed: changed != 0,
         gap: false,
         ..Applied::default()
     })

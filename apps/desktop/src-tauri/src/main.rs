@@ -1026,6 +1026,7 @@ fn main() {
                 #[cfg(windows)]
                 {
                     start_windows_notices(manager.clone(), updates.clone());
+                    windows::start_presence_monitor(manager);
                     match windows::ResumeRegistration::subscribe(manager) {
                         Ok(registration) => {
                             app.manage(registration);
