@@ -162,6 +162,10 @@ export const MessageRow = memo(function MessageRow({
   const showTime = groupEnd || (own && message.delivery !== 'sent')
   const sentTime = time.format(message.sentAt)
   const showTools = (hovered || keyboard) && !dismissed && !editor && !picker
+  const leaveTools = (target: EventTarget | null) => {
+    if (target instanceof Node && (surface.current?.contains(target) || toolbar.current?.contains(target))) return
+    setHovered(false)
+  }
   useLayoutEffect(() => {
     if (highlight?.focus) article.current?.focus({ preventScroll: true })
   }, [highlight])
@@ -290,11 +294,6 @@ export const MessageRow = memo(function MessageRow({
           + (groupEnd ? '' : ' group-continues') + (highlight ? ' highlighted' : '')
         }
         aria-label={message.senderName + ' ' + sentTime}
-        onMouseEnter={() => {
-          setDismissed(false)
-          setHovered(true)
-        }}
-        onMouseLeave={() => setHovered(false)}
         onFocus={(event) => {
           const movedInside = event.currentTarget.contains(event.relatedTarget)
           if (!movedInside) setDismissed(false)
@@ -322,7 +321,13 @@ export const MessageRow = memo(function MessageRow({
             {message.editedAt && !message.deleted && <small>수정됨</small>}
           </div>}
           <div className="message-body">
-            <div className="message-surface" ref={surface}>
+            <div className="message-surface" ref={surface}
+              onMouseEnter={() => {
+                setDismissed(false)
+                setHovered(true)
+              }}
+              onMouseLeave={(event) => leaveTools(event.relatedTarget)}
+            >
               {editor ?? <MessageContent message={message} userId={userId} />}
             </div>
             {(showTime || readLabel !== null) && <div className="message-meta">
@@ -368,6 +373,7 @@ export const MessageRow = memo(function MessageRow({
         <div
           ref={toolbar}
           className="toolbar"
+          onMouseLeave={(event) => leaveTools(event.relatedTarget)}
           role="toolbar"
           aria-label="메시지 도구"
           title={enabled ? undefined : '공통 메시지 ID를 확인할 수 없습니다.'}

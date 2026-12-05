@@ -12,7 +12,7 @@ use axum::{
 use axum_server::{tls_rustls::RustlsConfig, Handle};
 use ctalk_protocol::{
     Discovery, ErrorBody, ErrorCode, Lease, LoginRequest, LoginResponse, Role, ServerFrame,
-    UserView, CONNECTION_REPLACED, DISCOVERY_PATH, FRAME_LIMIT, LOGIN_PATH, RENEW_PATH,
+    UserView, CONNECTION_REPLACED, DIRECTORY_PATH, DISCOVERY_PATH, FRAME_LIMIT, LOGIN_PATH, RENEW_PATH,
     RESYNC_REQUIRED, ROOMS_PATH, SESSION_ENDED, SESSION_PATH, SUBPROTOCOL, SYNC_PATH, VERSION,
     WS_PATH,
 };
@@ -212,6 +212,7 @@ impl TestServer {
             .route(ROOMS_PATH, get(fixture_sync::inventory))
             .route(SYNC_PATH, post(fixture_sync::sync))
             .route("/api/v1/users", get(messaging::directory))
+            .route(DIRECTORY_PATH, get(messaging::directory_snapshot))
             .route("/api/v1/commands/{commandId}", get(messaging::lookup))
             .route("/api/v1/rooms/{roomId}/members", get(messaging::members))
             .route(
@@ -298,7 +299,7 @@ fn account(login: &str, password: &str) -> Option<UserView> {
     Some(UserView {
         user_id: synthetic_id(key),
         display_name: name.into(),
-        role: if key == 4 { Role::Admin } else { Role::User },
+        role: if matches!(key, 1 | 4) { Role::Admin } else { Role::User },
     })
 }
 
@@ -424,7 +425,8 @@ async fn run_socket(state: AppState, token: TokenKey, mut socket: WebSocket) {
     let connection_id = Uuid::new_v4();
     let registered = {
         let mut records = state.records.lock().unwrap();
-        authorized(&mut records, token).map(|session| {
+        let live = state.fixture.push.subscribe();
+        let registered = authorized(&mut records, token).map(|session| {
             let (stop, shutdown) = watch::channel(None);
             if let Some(old) = session.connection.replace(Connection {
                 id: connection_id,
@@ -432,10 +434,22 @@ async fn run_socket(state: AppState, token: TokenKey, mut socket: WebSocket) {
             }) {
                 old.stop.send_replace(Some(Shutdown::Replaced));
             }
-            (session.id, shutdown)
+            (session.id, session.user.user_id, shutdown)
+        });
+        registered.map(|(session_id, user_id, shutdown)| {
+            let online = records
+                .values()
+                .filter(|session| session.connection.is_some() && session.validate().is_ok())
+                .map(|session| session.user.user_id)
+                .collect();
+            let _ = state.fixture.push.send(fixture_sync::Live::Presence {
+                user_id,
+                online: true,
+            });
+            (session_id, user_id, shutdown, live, online)
         })
     };
-    let Ok((session_id, shutdown)) = registered else {
+    let Ok((session_id, user_id, shutdown, live, online_user_ids)) = registered else {
         let _ = socket
             .send(Message::Close(Some(CloseFrame {
                 code: SESSION_ENDED,
@@ -450,14 +464,14 @@ async fn run_socket(state: AppState, token: TokenKey, mut socket: WebSocket) {
         ServerFrame::Ready {
             session_id,
             membership_version,
-            online_user_ids: vec![],
+            online_user_ids,
             away_user_ids: None,
         },
     )
     .await
     {
         if let Some(reason) =
-            serve_socket(&state, token, connection_id, &mut socket, shutdown).await
+            serve_socket(&state, token, connection_id, &mut socket, shutdown, live).await
         {
             let (code, message) = match reason {
                 Shutdown::SessionEnded(reason) => {
@@ -496,6 +510,14 @@ async fn run_socket(state: AppState, token: TokenKey, mut socket: WebSocket) {
             session.connection = None;
         }
     }
+    if !records.values().any(|session| {
+        session.user.user_id == user_id && session.connection.is_some() && session.validate().is_ok()
+    }) {
+        let _ = state.fixture.push.send(fixture_sync::Live::Presence {
+            user_id,
+            online: false,
+        });
+    }
 }
 
 async fn serve_socket(
@@ -504,11 +526,11 @@ async fn serve_socket(
     id: Uuid,
     socket: &mut WebSocket,
     mut shutdown: watch::Receiver<Option<Shutdown>>,
+    mut live: broadcast::Receiver<fixture_sync::Live>,
 ) -> Option<Shutdown> {
     let mut pings = interval(state.settings.ping_interval);
     pings.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut expected_pong = None;
-    let mut live = state.fixture.push.subscribe();
     loop {
         let (expires, user_id) = {
             let mut records = state.records.lock().unwrap();
@@ -548,6 +570,18 @@ async fn serve_socket(
                     if let Some(frame) = state.fixture.frame_for(user_id, event) {
                         if !send(socket, frame).await {return None;}
                     }
+                }
+                Ok(fixture_sync::Live::Read(room_id, reader)) => {
+                    let membership_id = state.fixture.data.lock().unwrap().rooms.iter()
+                        .find(|room| room.id == room_id)
+                        .and_then(|room| room.member(user_id))
+                        .map(|member| member.membership_id);
+                    if let Some(membership_id) = membership_id.filter(|_| reader.user_id != user_id) {
+                        if !send(socket, ServerFrame::RoomReadChanged { room_id, membership_id, reader }).await {return None;}
+                    }
+                }
+                Ok(fixture_sync::Live::Presence { user_id: peer, online }) => {
+                    if peer != user_id && !send(socket, ServerFrame::PresenceChanged { user_id: peer, online, away: false }).await {return None;}
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => return Some(Shutdown::Resync),
                 Err(broadcast::error::RecvError::Closed) => return None,

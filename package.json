@@ -1,7 +1,7 @@
 {
   "name": "ctalk-workspace",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "scripts": {
     "dev": "pnpm --filter @ctalk/desktop dev",
     "dev:desktop": "pnpm --filter @ctalk/desktop tauri dev",

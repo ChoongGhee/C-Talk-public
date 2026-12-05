@@ -30,6 +30,8 @@ pub(super) struct Fixture {
 pub(super) enum Live {
     Event(RoomEvent),
     Inventory(Seq),
+    Read(Uuid, ctalk_protocol::MemberReadCursor),
+    Presence { user_id: Uuid, online: bool },
 }
 
 pub(super) struct Catalog {

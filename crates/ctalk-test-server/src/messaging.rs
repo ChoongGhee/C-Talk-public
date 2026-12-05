@@ -5,10 +5,12 @@ use super::{
 };
 use axum::{
     extract::{Path, Query, State},
-    http::HeaderMap,
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
     Json,
 };
 use ctalk_protocol::*;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use time::OffsetDateTime;
 use unicode_normalization::UnicodeNormalization;
@@ -88,6 +90,16 @@ impl Fixture {
                 }
                 if let Some(event) = event {
                     let _ = self.push.send(Live::Event(event));
+                }
+                if let Some(read) = &receipt.read_state {
+                    let _ = self.push.send(Live::Read(
+                        read.room_id,
+                        MemberReadCursor {
+                            user_id: actor,
+                            membership_id: read.membership_id,
+                            last_read_message_seq: read.last_read_message_seq,
+                        },
+                    ));
                 }
             }
             Err(error) => {
@@ -614,6 +626,50 @@ pub(super) async fn directory(
             .collect(),
     ))
 }
+pub(super) async fn directory_snapshot(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    user(&state, bearer(&headers)?)?;
+    let members = state
+        .admin
+        .data
+        .lock()
+        .unwrap()
+        .users
+        .iter()
+        .filter(|user| !user.disabled)
+        .map(|user| DirectoryMember {
+            user: user.user.clone(),
+            profile: user.profile.clone(),
+        })
+        .collect();
+    let body = serde_json::to_vec(&DirectorySnapshot {
+        organizations: vec![],
+        members,
+    })
+    .expect("serializable fixture directory");
+    let digest: String = Sha256::digest(&body)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let etag = format!("\"{digest}\"");
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .is_some_and(|value| value == etag.as_str())
+    {
+        return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response());
+    }
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/json".into()),
+            (header::ETAG, etag),
+        ],
+        body,
+    )
+        .into_response())
+}
+
 pub(super) async fn lookup(
     State(state): State<AppState>,
     headers: HeaderMap,
