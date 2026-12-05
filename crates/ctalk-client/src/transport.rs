@@ -478,6 +478,11 @@ impl ServerApiClient {
         json(self.http.get(url).bearer_auth(token)).await
     }
 
+    pub(crate) async fn set_avatar(&self, token: &str, avatar: Option<String>) -> Result<(), ClientError> {
+        response(self.http.put(self.url(ctalk_protocol::PROFILE_AVATAR_PATH)).bearer_auth(token).json(&avatar)).await?;
+        Ok(())
+    }
+
     pub(crate) async fn directory_snapshot(
         &self,
         token: &str,
@@ -801,6 +806,7 @@ fn diagnostic_route(path: &str) -> Route {
         INITIAL_PASSWORD_PATH => Route::Password,
         SESSION_PATH => Route::Session,
         DIRECTORY_PATH => Route::Directory,
+        ctalk_protocol::PROFILE_AVATAR_PATH => Route::ProfileAvatar,
         ROOMS_PATH => Route::Rooms,
         DIRECT_ROOM_PATH => Route::Direct,
         SYNC_PATH => Route::Sync,

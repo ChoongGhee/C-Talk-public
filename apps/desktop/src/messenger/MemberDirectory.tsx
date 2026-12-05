@@ -8,6 +8,7 @@ export type DirectoryMember = {
   userId: string
   displayName: string
   role: 'USER' | 'ADMIN'
+  avatarJpeg?: string
   profile: {
     organizationId: string | null
     email: string | null

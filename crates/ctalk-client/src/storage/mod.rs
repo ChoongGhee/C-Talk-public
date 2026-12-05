@@ -139,6 +139,7 @@ struct Job {
 
 #[derive(Clone)]
 pub(crate) struct Cache {
+    pub directory_refresh: Arc<tokio::sync::Mutex<()>>,
     path: Arc<PathBuf>,
     jobs: mpsc::Sender<Job>,
     latest_epoch: Arc<AtomicI64>,
@@ -207,6 +208,7 @@ impl Cache {
             .map_err(|_| StoreError::Io)?;
         let path = ready.await.map_err(|_| StoreError::Closed)??;
         Ok(Self {
+            directory_refresh: Arc::default(),
             path: Arc::new(path),
             jobs,
             latest_epoch,

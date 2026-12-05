@@ -1894,11 +1894,29 @@ kbd {
   color: var(--accent);
   font-size: 11px;
 }
-.initials {
+.avatar-placeholder {
   display: grid;
-  place-content: center;
-  color: #423448;
-  font-weight: 650;
+  place-items: center;
+  color: var(--muted);
+  background: var(--track);
+}
+.avatar-placeholder svg {
+  width: 58%;
+  height: 58%;
+}
+.room-history-import {
+  align-self: start;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 8px 6px;
+}
+.settings-avatar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
 }
 .compose-actions .icon:disabled {
   opacity: 0.4;

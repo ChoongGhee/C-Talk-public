@@ -1,6 +1,10 @@
+import { createContext, useContext } from 'react'
+import { UserRound } from 'lucide-react'
 import type { Member } from './bridge'
 import { useChat } from './store'
 
+export const AvatarPhotos = createContext<ReadonlyMap<string, string>>(new Map())
+export const avatarJpegPrefix = 'data:image/jpeg;base64,'
 const presenceLabels = {
   online: '온라인',
   away: '자리 비움',
@@ -20,10 +24,13 @@ export function Presence({ userId, label = false }: { userId: string; label?: bo
 }
 
 export function Avatar({ member, presence = false }: { member: Member; presence?: boolean }) {
+  const image = useContext(AvatarPhotos).get(member.id)
   const face = presence ? 'avatar-face' : 'avatar'
-  const portrait = (
-    <span className={face + ' initials'} aria-hidden="true">
-      {member.name.slice(0, 1)}
+  const portrait = image ? (
+    <img className={face} src={avatarJpegPrefix + image} alt="" />
+  ) : (
+    <span className={face + ' avatar-placeholder'} aria-hidden="true">
+      <UserRound />
     </span>
   )
   return presence ? <span className="avatar avatar-with-presence">

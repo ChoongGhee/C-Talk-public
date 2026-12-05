@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   Bot,
   Download,
@@ -12,7 +12,7 @@ import {
 } from 'lucide-react'
 import { IconButton } from '../ui'
 import { messenger, errorMessage, type Member, type NetworkUpdate } from './bridge'
-import { Avatar, Presence } from './Avatar'
+import { Avatar, AvatarPhotos, Presence } from './Avatar'
 import { useChat } from './store'
 import { Timeline } from './Timeline'
 import { Composer } from './Composer'
@@ -54,6 +54,8 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
     && members.some((member) => member.id === user?.id && member.roomRole === 'owner'))
   const [tab, setTab] = useState<SidebarTab>('rooms')
   const [directory, setDirectory] = useState<DirectorySnapshot | null>(null)
+  const avatarPhotos = useMemo(() => new Map(directory?.members.flatMap(({ userId, avatarJpeg }) =>
+    avatarJpeg ? [[userId, avatarJpeg] as const] : [])), [directory])
   const [directoryRead, setDirectoryRead] = useState(false)
   const [previews, setPreviews] = useState<Record<string, RoomPreview>>({})
   const previewsRef = useRef(previews)
@@ -241,7 +243,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
     Math.max(195, Math.min(365, window.innerWidth - 500, value))
 
   return (
-    <main
+    <AvatarPhotos.Provider value={avatarPhotos}><main
       className="messenger"
       style={{ '--side-width': width + 'px' } as CSSProperties}
     >
@@ -271,6 +273,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
         <div id="sidebar-rooms" className="sidebar-tabpanel" role={native ? 'tabpanel' : undefined}
           aria-labelledby={native ? 'sidebar-tab-rooms' : undefined} hidden={tab !== 'rooms'}>
           <RoomList previews={previews} select={selectRoom} createGroup={native ? createGroup : undefined}
+            importHistory={canImport ? () => setPanel('import') : undefined}
             searchRef={roomSearch} hasPeer={hasPeer} />
         </div>
         {native && <div id="sidebar-members" className="sidebar-tabpanel" role="tabpanel"
@@ -447,6 +450,6 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
       {canImport && panel === 'import' && <HistoryImport rooms={rooms} directory={directory} close={() => setPanel(null)}
         open={(id) => { setPendingRoom(id); setPanel(null) }} />}
       {native && room && panel === 'export' && <HistoryExport key={room.id} room={room} close={() => setPanel(null)} />}
-    </main>
+    </main></AvatarPhotos.Provider>
   )
 }

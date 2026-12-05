@@ -4,6 +4,8 @@ use uuid::Uuid;
 
 pub const DIRECTORY_PATH: &str = "/api/v1/directory";
 pub const DIRECT_ROOM_PATH: &str = "/api/v1/rooms/direct";
+pub const PROFILE_AVATAR_PATH: &str = "/api/v1/profile/avatar";
+pub const AVATAR_BASE64_LIMIT: usize = 6144;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,6 +22,8 @@ pub struct DirectoryMember {
     #[serde(flatten)]
     pub user: UserView,
     pub profile: UserProfile,
+    #[serde(rename = "avatarJpeg", default, skip_serializing_if = "Option::is_none")]
+    pub avatar_jpeg: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

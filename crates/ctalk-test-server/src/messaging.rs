@@ -631,17 +631,15 @@ pub(super) async fn directory_snapshot(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     user(&state, bearer(&headers)?)?;
-    let members = state
-        .admin
-        .data
-        .lock()
-        .unwrap()
+    let directory = state.admin.data.lock().unwrap();
+    let members = directory
         .users
         .iter()
         .filter(|user| !user.disabled)
         .map(|user| DirectoryMember {
             user: user.user.clone(),
             profile: user.profile.clone(),
+            avatar_jpeg: directory.avatars.get(&user.user.user_id).cloned(),
         })
         .collect();
     let body = serde_json::to_vec(&DirectorySnapshot {
@@ -668,6 +666,24 @@ pub(super) async fn directory_snapshot(
         body,
     )
         .into_response())
+}
+
+pub(super) async fn set_avatar(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(avatar): Json<Option<String>>,
+) -> Result<StatusCode, ApiError> {
+    let actor = user(&state, bearer(&headers)?)?;
+    let mut directory = state.admin.data.lock().unwrap();
+    if let Some(avatar) = avatar {
+        if avatar.len() > AVATAR_BASE64_LIMIT || !avatar.starts_with("/9j/") {
+            return Err(ApiError(ErrorCode::InvalidRequest));
+        }
+        directory.avatars.insert(actor, avatar);
+    } else {
+        directory.avatars.remove(&actor);
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub(super) async fn lookup(

@@ -7,13 +7,13 @@ use axum::{
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use ctalk_protocol::{
     Discovery, ErrorBody, ErrorCode, InitialPasswordChange, Lease, LoginRequest, LoginResponse,
     DIRECTORY_PATH, DIRECT_ROOM_PATH, DISCOVERY_PATH, INITIAL_PASSWORD_PATH, LOGIN_PATH,
-    RENEW_PATH, REQUEST_ID_HEADER, ROOMS_PATH, SESSION_PATH, SYNC_PATH, VERSION, WS_PATH,
+    PROFILE_AVATAR_PATH, RENEW_PATH, REQUEST_ID_HEADER, ROOMS_PATH, SESSION_PATH, SYNC_PATH, VERSION, WS_PATH,
 };
 use ctalk_protocol::{HISTORY_CHECK_PATH, HISTORY_FILE_LIMIT, HISTORY_IMPORT_PATH};
 use serde::Serialize;
@@ -129,6 +129,7 @@ pub fn router(state: auth::State) -> Router {
         .route(ROOMS_PATH, get(rooms::inventory))
         .route(DIRECT_ROOM_PATH, get(rooms::direct))
         .route(DIRECTORY_PATH, get(directory::snapshot))
+        .route(PROFILE_AVATAR_PATH, put(directory::set_avatar))
         .route("/api/v1/directory/members", get(directory::members))
         .route(
             "/api/v1/directory/members/{user_id}",

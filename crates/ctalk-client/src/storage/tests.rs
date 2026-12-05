@@ -23,6 +23,7 @@ async fn opens_and_reuses_cache_past_windows_path_limit() {
                 role: ctalk_protocol::Role::User,
             },
             profile: ctalk_protocol::UserProfile::default(),
+            avatar_jpeg: None,
         }],
     };
     cache
@@ -113,6 +114,7 @@ async fn verify_upgrade(old_version: i64) {
                 role: ctalk_protocol::Role::User,
             },
             profile: ctalk_protocol::UserProfile::default(),
+            avatar_jpeg: None,
         }],
     };
     cache.observe_epoch(Seq(2));

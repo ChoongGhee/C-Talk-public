@@ -531,6 +531,11 @@ async fn native_cached_directory(
 }
 
 #[tauri::command]
+async fn native_set_avatar(state: State<'_, Desktop>, avatar_jpeg: Option<String>) -> CommandResult<()> {
+    Ok(state.manager()?.set_avatar(avatar_jpeg).await?)
+}
+
+#[tauri::command]
 async fn native_direct_room(
     state: State<'_, Desktop>,
     peer_user_id: Uuid,
@@ -1174,6 +1179,7 @@ fn main() {
             native_message,
             native_directory,
             native_cached_directory,
+            native_set_avatar,
             native_history_check,
             native_history_import,
             native_history_export,

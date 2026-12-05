@@ -1,5 +1,5 @@
 import { memo, useMemo, useState, type RefObject } from 'react'
-import { Hash, Layers2, ListFilter, LockKeyhole, Plus, Users } from 'lucide-react'
+import { FileUp, Hash, Layers2, ListFilter, LockKeyhole, Plus, Users } from 'lucide-react'
 import { IconButton, SearchField } from '../ui'
 import type { Room } from './bridge'
 import type { RoomPreview } from './nativeChat'
@@ -47,10 +47,11 @@ const RoomRow = memo(function RoomRow({
   </button>
 })
 
-export const RoomList = memo(function RoomList({ previews, select, createGroup, searchRef, hasPeer }: {
+export const RoomList = memo(function RoomList({ previews, select, createGroup, importHistory, searchRef, hasPeer }: {
   previews: Record<string, RoomPreview>
   select: (roomId: string) => void
   createGroup?: () => void
+  importHistory?: () => void
   searchRef: RefObject<HTMLInputElement | null>
   hasPeer: boolean
 }) {
@@ -74,6 +75,8 @@ export const RoomList = memo(function RoomList({ previews, select, createGroup, 
       <IconButton className={'icon' + (filter ? ' selected' : '')} label="읽지 않은 방만 보기"
         aria-pressed={filter} onClick={() => setFilter(!filter)}><ListFilter size={17} /></IconButton>
     </div>
+    {importHistory && <button type="button" className="secondary room-history-import" disabled={!online}
+      onClick={importHistory}><FileUp size={15} />대화 이력 가져오기</button>}
     <div className="room-groups">
       {visible.map((room) => <RoomRow key={room.id} room={room} preview={previews[room.id]}
         unread={unread[room.id] ?? 0} current={!hasPeer && roomId === room.id} onSelect={select} />)}

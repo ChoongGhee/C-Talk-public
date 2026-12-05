@@ -6,13 +6,14 @@ use axum::{
     },
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use axum_server::{tls_rustls::RustlsConfig, Handle};
 use ctalk_protocol::{
     Discovery, ErrorBody, ErrorCode, Lease, LoginRequest, LoginResponse, Role, ServerFrame,
-    UserView, CONNECTION_REPLACED, DIRECTORY_PATH, DISCOVERY_PATH, FRAME_LIMIT, LOGIN_PATH, RENEW_PATH,
+    UserView, CONNECTION_REPLACED, DIRECTORY_PATH, DISCOVERY_PATH, FRAME_LIMIT, LOGIN_PATH,
+    PROFILE_AVATAR_PATH, RENEW_PATH,
     RESYNC_REQUIRED, ROOMS_PATH, SESSION_ENDED, SESSION_PATH, SUBPROTOCOL, SYNC_PATH, VERSION,
     WS_PATH,
 };
@@ -213,6 +214,7 @@ impl TestServer {
             .route(SYNC_PATH, post(fixture_sync::sync))
             .route("/api/v1/users", get(messaging::directory))
             .route(DIRECTORY_PATH, get(messaging::directory_snapshot))
+            .route(PROFILE_AVATAR_PATH, put(messaging::set_avatar))
             .route("/api/v1/commands/{commandId}", get(messaging::lookup))
             .route("/api/v1/rooms/{roomId}/members", get(messaging::members))
             .route(

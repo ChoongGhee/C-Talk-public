@@ -5,22 +5,22 @@ import { useChat } from './store'
 
 type ReceiptMessage = Pick<Message, 'roomId' | 'position'>
 
-function Readers({ roomId, position }: ReceiptMessage) {
+function UnreadMembers({ roomId, position }: ReceiptMessage) {
   const self = useChat((state) => state.user?.id)
   const members = useChat((state) => state.roomId === roomId ? state.members : undefined)
   const cursors = useChat((state) => state.rooms.find((room) => room.id === roomId)?.memberReads)
   const sequence = BigInt(position)
   const readers = cursors?.filter((reader) =>
-    reader.userId !== self && BigInt(reader.lastReadMessageSeq) >= sequence) ?? []
+    reader.userId !== self && BigInt(reader.lastReadMessageSeq) < sequence) ?? []
   return <>
-    <strong>읽은 사람</strong>
+    <strong>읽지 않은 사람</strong>
     {readers.length ? <ul>
       {readers.map(({ userId }) => {
         const member = members?.find(({ id }) => id === userId)
           ?? { id: userId, name: '이름을 확인할 수 없는 참여자' }
         return <li key={userId}><Avatar member={member} /><span>{member.name}</span></li>
       })}
-    </ul> : <p>아직 읽은 사람이 없습니다.</p>}
+    </ul> : <p>모두 읽었습니다.</p>}
   </>
 }
 
@@ -83,8 +83,8 @@ export function ReadReceipt({ roomId, position, label }: ReceiptMessage & { labe
       aria-expanded={open} aria-controls={open ? id : undefined}
       onFocus={(event) => { if (event.currentTarget.matches(':focus-visible')) setOpen(true) }}
       onClick={() => setOpen(true)}>{label}</button>
-    {open && <div ref={panel} id={id} className="read-receipt-people" role="region" aria-label="읽은 사람" tabIndex={0}>
-      <Readers roomId={roomId} position={position} />
+    {open && <div ref={panel} id={id} className="read-receipt-people" role="region" aria-label="읽지 않은 사람" tabIndex={0}>
+      <UnreadMembers roomId={roomId} position={position} />
     </div>}
   </div>
 }

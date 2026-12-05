@@ -23,6 +23,7 @@ pub(super) struct AdminFixture {
 
 pub(super) struct AdminData {
     pub users: Vec<AdminUser>,
+    pub avatars: HashMap<Uuid, String>,
     audit: Vec<AdminAudit>,
 }
 
@@ -41,6 +42,7 @@ impl AdminFixture {
                     })
                     .collect(),
                 audit: vec![],
+                avatars: HashMap::new(),
             })),
         }
     }

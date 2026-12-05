@@ -239,6 +239,8 @@ pub enum Route {
     Session,
     #[serde(rename = "/api/v1/directory")]
     Directory,
+    #[serde(rename = "/api/v1/profile/avatar")]
+    ProfileAvatar,
     #[serde(rename = "/api/v1/rooms")]
     Rooms,
     #[serde(rename = "/api/v1/rooms/{roomId}/…")]

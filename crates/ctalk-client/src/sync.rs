@@ -102,24 +102,36 @@ async fn sync_directory(
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         check.tick().await;
-        let cached = cache.directory().await.ok().flatten();
-        let etag = cached.as_ref().map(|(etag, _)| etag.as_str());
-        match api.directory_snapshot(token, etag).await {
-            Ok(Some((etag, snapshot))) => {
-                if cache
-                    .write_directory(etag, snapshot)
-                    .await
-                    .is_ok_and(|applied| applied.changed)
-                {
-                    state.send_modify(|view| {
-                        view.directory_revision = view.directory_revision.wrapping_add(1);
-                    });
-                }
+        if let Err(error) = refresh_directory(api, token, cache, state).await {
+            if error.session_ended() {
+                return error;
             }
-            Err(error) if error.session_ended() => return error,
-            _ => {}
         }
     }
+}
+
+pub(crate) async fn refresh_directory(
+    api: &ServerApiClient,
+    token: &str,
+    cache: &Cache,
+    state: &watch::Sender<Snapshot>,
+) -> Result<(), ClientError> {
+    let _refresh = cache.directory_refresh.lock().await;
+    let session_id = state.borrow().session_id;
+    let cached = cache.directory().await.ok().flatten();
+    let etag = cached.as_ref().map(|(etag, _)| etag.as_str());
+    if let Some((etag, snapshot)) = api.directory_snapshot(token, etag).await? {
+        if cache.write_directory(etag, snapshot).await?.changed {
+            state.send_if_modified(|view| {
+                if view.session_id != session_id {
+                    return false;
+                }
+                view.directory_revision = view.directory_revision.wrapping_add(1);
+                true
+            });
+        }
+    }
+    Ok(())
 }
 fn observe_epoch(cache: &Cache, state: &watch::Sender<Snapshot>, value: Seq) {
     if value > cache.epoch() {

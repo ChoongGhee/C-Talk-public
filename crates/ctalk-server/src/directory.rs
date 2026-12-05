@@ -1,16 +1,17 @@
-use crate::{auth, http::ApiError, rooms};
+use crate::{auth, http::{bearer, json_input, ApiError}, rooms};
 use axum::{
     extract::{
-        rejection::{PathRejection, QueryRejection},
+        rejection::{JsonRejection, PathRejection, QueryRejection},
         Path, Query, State,
     },
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
 use ctalk_protocol::{
     AdminUser, DirectoryMember, DirectorySnapshot, ErrorCode as Code, Organization,
-    OrganizationDetails, UserProfile, UserView,
+    OrganizationDetails, UserProfile, UserView, AVATAR_BASE64_LIMIT,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -29,6 +30,13 @@ pub(crate) struct UserRow {
     job_grade: Option<String>,
     position: Option<String>,
     bio: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct DirectoryRow {
+    #[sqlx(flatten)]
+    user: UserRow,
+    avatar_jpeg: Option<String>,
 }
 
 impl From<UserRow> for AdminUser {
@@ -82,9 +90,9 @@ async fn listed_members(
     user_id: Option<Uuid>,
     name: Option<&str>,
 ) -> Result<Vec<DirectoryMember>, ApiError> {
-    Ok(sqlx::query_as::<_, UserRow>(
+    Ok(sqlx::query_as::<_, DirectoryRow>(
         "SELECT user_id,NULL::text AS login,display_name,role='ADMIN' AS is_admin,
-                false AS disabled,organization_id,email,job_grade,position,bio FROM users
+                false AS disabled,organization_id,email,job_grade,position,bio,avatar_jpeg FROM users
          WHERE disabled_at IS NULL
            AND ($1::uuid IS NULL OR organization_id=$1)
            AND ($2::uuid IS NULL OR user_id=$2)
@@ -98,10 +106,46 @@ async fn listed_members(
     .await?
     .into_iter()
     .map(|row| {
-        let AdminUser { user, profile, .. } = row.into();
-        DirectoryMember { user, profile }
+        let AdminUser { user, profile, .. } = row.user.into();
+        DirectoryMember { user, profile, avatar_jpeg: row.avatar_jpeg }
     })
     .collect())
+}
+
+pub async fn set_avatar(
+    State(state): State<auth::State>,
+    headers: HeaderMap,
+    body: Result<Json<Option<String>>, JsonRejection>,
+) -> Result<StatusCode, ApiError> {
+    let digest = bearer(&headers)?;
+    let mut tx = state.pool.begin().await?;
+    let user = auth::authenticate(&mut tx, &digest).await?;
+    let avatar = json_input(body)?;
+    if let Some(encoded) = &avatar {
+        let invalid = || ApiError(Code::InvalidRequest);
+        if encoded.len() > AVATAR_BASE64_LIMIT {
+            return Err(invalid());
+        }
+        let bytes = STANDARD.decode(encoded).map_err(|_| invalid())?;
+        let mut decoder = jpeg_decoder::Decoder::new(bytes.as_slice());
+        const SIDE: u16 = 96;
+        decoder.set_max_decoding_buffer_size(usize::from(SIDE) * usize::from(SIDE) * 4);
+        decoder.read_info().map_err(|_| invalid())?;
+        if !decoder.info().is_some_and(|info| info.width == SIDE && info.height == SIDE) {
+            return Err(invalid());
+        }
+        decoder.decode().map_err(|_| invalid())?;
+    }
+    let updated = sqlx::query("UPDATE users SET avatar_jpeg=$2 WHERE user_id=$1 AND disabled_at IS NULL")
+        .bind(user.user_id)
+        .bind(avatar)
+        .execute(&mut *tx)
+        .await?;
+    if updated.rows_affected() != 1 {
+        return Err(ApiError(Code::SessionRevoked));
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn snapshot(
