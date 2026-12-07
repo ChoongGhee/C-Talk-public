@@ -351,10 +351,27 @@ impl SessionManager {
 
     pub async fn set_avatar(&self, avatar: Option<String>) -> Result<(), ClientError> {
         let session = self.ready_session(false).await?;
-        let cache = self.cache.read().unwrap().clone().ok_or(ClientError::Network)?;
+        let cache = self
+            .cache
+            .read()
+            .unwrap()
+            .clone()
+            .ok_or(ClientError::Network)?;
         self.api.set_avatar(&session.session_token, avatar).await?;
         self.finish_session(session.session_id, ())?;
-        let _ = sync::refresh_directory(&self.api, &session.session_token, &cache, &self.state).await;
+        let _ =
+            sync::refresh_directory(&self.api, &session.session_token, &cache, &self.state).await;
+        self.finish_session(session.session_id, ())
+    }
+
+    pub async fn change_password(
+        &self,
+        input: ctalk_protocol::PasswordChange,
+    ) -> Result<(), ClientError> {
+        let session = self.ready_session(false).await?;
+        self.api
+            .change_password(&session.session_token, &input)
+            .await?;
         self.finish_session(session.session_id, ())
     }
 

@@ -1,4 +1,4 @@
-import { useContext, useLayoutEffect, useRef, useState } from 'react'
+import { useContext, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { ArrowLeft } from 'lucide-react'
 import { DiagnosticsButton, IconButton } from '../ui'
@@ -69,6 +69,59 @@ function AvatarSettings({ user, online }: { user: Member; online: boolean }) {
   </div>
 }
 
+function PasswordSettings({ online }: { online: boolean }) {
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [error, setError] = useState('')
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (busy || !online) return
+    const form = new FormData(event.currentTarget)
+    const currentPassword = String(form.get('currentPassword'))
+    const newPassword = String(form.get('newPassword'))
+    if (newPassword !== form.get('confirmation')) {
+      setError('새 비밀번호와 확인 값이 일치하지 않습니다.')
+      return
+    }
+    if (!newPassword.trim() || newPassword === currentPassword) {
+      setError('현재 비밀번호와 다른 새 비밀번호를 입력하세요.')
+      return
+    }
+    setError('')
+    setBusy(true)
+    try {
+      await invoke('change_password', { request: { currentPassword, newPassword } })
+      setOpen(false)
+      setSaved(true)
+    } catch (cause) {
+      const code = (cause as { code?: string } | undefined)?.code
+      setError(code === 'auth_failed' ? '현재 비밀번호를 확인해 주세요.' : errorMessage(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <div className="settings-password">
+    {!open && <button type="button" className="secondary" disabled={!online} onClick={() => {
+      setSaved(false)
+      setError('')
+      setOpen(true)
+    }}>비밀번호 변경</button>}
+    {open && <form className="native-dialog" aria-label="비밀번호 변경" onSubmit={(event) => void submit(event)}>
+      <label>현재 비밀번호<input name="currentPassword" type="password" autoComplete="current-password" required disabled={busy} maxLength={1024} /></label>
+      <label>새 비밀번호<input name="newPassword" type="password" autoComplete="new-password" required disabled={busy} maxLength={1024} /></label>
+      <label>새 비밀번호 확인<input name="confirmation" type="password" autoComplete="new-password" required disabled={busy} maxLength={1024} /></label>
+      {error && <p className="error" role="alert">{error}</p>}
+      <div className="group-actions">
+        <button type="button" className="secondary" disabled={busy} onClick={() => setOpen(false)}>취소</button>
+        <button type="submit" className="primary" disabled={busy || !online}>{busy ? '변경 중…' : '변경 저장'}</button>
+      </div>
+    </form>}
+    {saved && <p className="muted" role="status">비밀번호를 변경했습니다.</p>}
+  </div>
+}
+
 export function SettingsView({ user, native, roomId, close, importHistory, online }: {
   user: Member | null
   native: boolean
@@ -100,6 +153,7 @@ export function SettingsView({ user, native, roomId, close, importHistory, onlin
               <div><b>{user.name}</b><small>{user.id.toUpperCase()}</small></div>
             </div>
             {native && <AvatarSettings user={user} online={online} />}
+            {native && <PasswordSettings online={online} />}
           </section>}
           {native && <DesktopSettings key={roomId ?? ''} roomId={roomId} />}
           <QuickReactionsSettings />

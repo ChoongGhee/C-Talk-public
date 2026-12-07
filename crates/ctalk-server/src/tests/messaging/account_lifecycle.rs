@@ -38,6 +38,7 @@ async fn postgres_admin_password_reset_and_organization_removal(pool: PgPool) {
         StatusCode::CREATED,
     )
     .await;
+    let temporary = "one";
     let user: AdminUser = decode(
         call(
             app,
@@ -45,7 +46,7 @@ async fn postgres_admin_password_reset_and_organization_removal(pool: PgPool) {
             "/api/v1/admin/users",
             token,
             Some(json!({
-                "login":"managed","displayName":"Managed","password":PASSWORD,"role":"USER",
+                "login":"managed","displayName":"Managed","password":temporary,"role":"USER",
                 "profile":{"organizationId":source.organization_id}
             })),
         )
@@ -54,7 +55,7 @@ async fn postgres_admin_password_reset_and_organization_removal(pool: PgPool) {
     )
     .await;
     let blocked: ErrorBody = decode(
-        sign_in(app, "managed", PASSWORD).await,
+        sign_in(app, "managed", temporary).await,
         StatusCode::CONFLICT,
     )
     .await;
@@ -65,7 +66,7 @@ async fn postgres_admin_password_reset_and_organization_removal(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(session_count, 0);
-    let fresh = "synthetic-replacement-04!";
+    let fresh = "새로";
     let change = |old: &str, new: &str| {
         json!({
             "login":"managed","currentPassword":old,"newPassword":new,
@@ -79,8 +80,8 @@ async fn postgres_admin_password_reset_and_organization_removal(pool: PgPool) {
             ErrorCode::AuthFailed,
         ),
         (
-            PASSWORD,
-            PASSWORD,
+            temporary,
+            temporary,
             StatusCode::BAD_REQUEST,
             ErrorCode::InvalidPassword,
         ),
@@ -105,7 +106,7 @@ async fn postgres_admin_password_reset_and_organization_removal(pool: PgPool) {
             Method::POST,
             INITIAL_PASSWORD_PATH,
             None,
-            Some(change(PASSWORD, fresh))
+            Some(change(temporary, fresh))
         )
         .await
         .status(),
@@ -118,9 +119,75 @@ async fn postgres_admin_password_reset_and_organization_removal(pool: PgPool) {
         .unwrap();
     ready(&mut conn, logged.session_id).await;
 
+    let changed = "x";
+    let password_change = |old, new| json!({"currentPassword":old,"newPassword":new});
+    for (authorization, old, new, status, code) in [
+        (
+            None,
+            fresh,
+            changed,
+            StatusCode::UNAUTHORIZED,
+            ErrorCode::AuthRequired,
+        ),
+        (
+            user_token,
+            "incorrect",
+            changed,
+            StatusCode::UNAUTHORIZED,
+            ErrorCode::AuthFailed,
+        ),
+        (
+            user_token,
+            fresh,
+            " ",
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidPassword,
+        ),
+        (
+            user_token,
+            fresh,
+            fresh,
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidPassword,
+        ),
+    ] {
+        let denied: ErrorBody = decode(
+            call(
+                app,
+                Method::PUT,
+                INITIAL_PASSWORD_PATH,
+                authorization,
+                Some(password_change(old, new)),
+            )
+            .await,
+            status,
+        )
+        .await;
+        assert_eq!(denied.code, code);
+    }
+    assert_eq!(
+        call(
+            app,
+            Method::PUT,
+            INITIAL_PASSWORD_PATH,
+            user_token,
+            Some(password_change(fresh, changed))
+        )
+        .await
+        .status(),
+        StatusCode::NO_CONTENT,
+    );
+    assert!(api.rooms(&logged.session_token).await.is_ok());
+    let old: ErrorBody = decode(
+        sign_in(app, "managed", fresh).await,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    assert_eq!(old.code, ErrorCode::AuthFailed);
+
     let reset = format!("/api/v1/admin/users/{}/password", user.user.user_id);
     let delete = format!("{orgs}/{}", source.organization_id);
-    let replacement = "administrator-issued-04!";
+    let replacement = "two";
     let move_to = json!({"moveMembersTo":child.organization_id});
     assert_eq!(
         call(
@@ -216,7 +283,7 @@ async fn postgres_admin_password_reset_and_organization_removal(pool: PgPool) {
         Err(ClientError::Remote(ErrorCode::SessionRevoked))
     ));
     let old: ErrorBody = decode(
-        sign_in(app, "managed", fresh).await,
+        sign_in(app, "managed", changed).await,
         StatusCode::UNAUTHORIZED,
     )
     .await;

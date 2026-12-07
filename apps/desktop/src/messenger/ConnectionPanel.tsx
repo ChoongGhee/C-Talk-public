@@ -38,8 +38,8 @@ export function ConnectionPanel({ network }: { network: NetworkUpdate }) {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy) return
-    if (changing && (Array.from(newPassword).length < 12 || newPassword !== confirmation || password === newPassword)) {
-      setError('기존 임시 비밀번호와 다른 새 비밀번호를 12자 이상으로 입력하고 확인해 주세요.')
+    if (changing && (!newPassword.trim() || newPassword !== confirmation || password === newPassword)) {
+      setError('임시 비밀번호와 다른 새 비밀번호를 입력하고 확인해 주세요.')
       return
     }
     setOperation('submit')

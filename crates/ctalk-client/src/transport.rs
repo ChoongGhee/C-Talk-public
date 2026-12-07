@@ -467,6 +467,20 @@ impl ServerApiClient {
         json(self.http.get(self.url(ROOMS_PATH)).bearer_auth(token)).await
     }
 
+    pub(crate) async fn change_password(
+        &self,
+        token: &str,
+        input: &ctalk_protocol::PasswordChange,
+    ) -> Result<(), ClientError> {
+        let request = self
+            .http
+            .put(self.url(INITIAL_PASSWORD_PATH))
+            .bearer_auth(token)
+            .json(input);
+        response(request).await?;
+        Ok(())
+    }
+
     pub async fn direct_room(
         &self,
         token: &str,
@@ -478,8 +492,18 @@ impl ServerApiClient {
         json(self.http.get(url).bearer_auth(token)).await
     }
 
-    pub(crate) async fn set_avatar(&self, token: &str, avatar: Option<String>) -> Result<(), ClientError> {
-        response(self.http.put(self.url(ctalk_protocol::PROFILE_AVATAR_PATH)).bearer_auth(token).json(&avatar)).await?;
+    pub(crate) async fn set_avatar(
+        &self,
+        token: &str,
+        avatar: Option<String>,
+    ) -> Result<(), ClientError> {
+        response(
+            self.http
+                .put(self.url(ctalk_protocol::PROFILE_AVATAR_PATH))
+                .bearer_auth(token)
+                .json(&avatar),
+        )
+        .await?;
         Ok(())
     }
 

@@ -29,10 +29,10 @@ use tauri_plugin_notification::NotificationExt;
 use uuid::Uuid;
 
 mod connection;
-#[cfg(windows)]
-mod updater;
 mod diagnostics;
 mod preferences;
+#[cfg(windows)]
+mod updater;
 #[cfg(windows)]
 mod windows;
 
@@ -340,7 +340,7 @@ impl From<ClientError> for IpcError {
             }
             ErrorCode::InvalidPassword => (
                 "invalid_password",
-                "새 비밀번호는 12자 이상이어야 하며 기존 임시 비밀번호와 달라야 합니다.",
+                "새 비밀번호는 1,024바이트 이내로, 공백만 사용하지 말고 현재 비밀번호와 다르게 입력하세요.",
             ),
             ErrorCode::InvalidRequest => (
                 "invalid_input",
@@ -406,6 +406,14 @@ async fn change_initial_password(
         Ok(state.manager()?.change_initial_password(request).await?)
     })
     .await
+}
+
+#[tauri::command]
+async fn change_password(
+    state: State<'_, Desktop>,
+    request: ctalk_protocol::PasswordChange,
+) -> CommandResult<()> {
+    Ok(state.manager()?.change_password(request).await?)
 }
 
 #[tauri::command]
@@ -531,7 +539,10 @@ async fn native_cached_directory(
 }
 
 #[tauri::command]
-async fn native_set_avatar(state: State<'_, Desktop>, avatar_jpeg: Option<String>) -> CommandResult<()> {
+async fn native_set_avatar(
+    state: State<'_, Desktop>,
+    avatar_jpeg: Option<String>,
+) -> CommandResult<()> {
     Ok(state.manager()?.set_avatar(avatar_jpeg).await?)
 }
 
@@ -1164,6 +1175,7 @@ fn main() {
             check_server,
             login,
             change_initial_password,
+            change_password,
             logout,
             admin_request,
             windows::windows_autostart,

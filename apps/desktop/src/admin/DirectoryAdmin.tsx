@@ -225,7 +225,7 @@ function DirectoryEditor({ editor, orgs, preferred, ownId, assigned, close, save
           maxLength={128} readOnly={!!user} /></label>
         <label>이름<input name="displayName" required maxLength={256} defaultValue={user?.displayName} /></label>
         {!user && <label>초기 비밀번호<input name="password" type="password" autoComplete="new-password"
-          minLength={12} maxLength={1024} required /></label>}
+          maxLength={1024} required /></label>}
         <label>이메일<input name="email" type="email" maxLength={254} defaultValue={user?.profile.email ?? ''} /></label>
         <label>소속 조직<select name="organizationId" aria-label="소속 조직" defaultValue={user ? user.profile.organizationId ?? '' : preferred ?? ''}>
           <option value="">미지정</option>{options((item) => item.active || item.organizationId === user?.profile.organizationId)}
@@ -241,7 +241,7 @@ function DirectoryEditor({ editor, orgs, preferred, ownId, assigned, close, save
       </>}
       {editor.kind === 'password' && <>
         <p>{editor.user.displayName} 계정의 기존 세션을 종료합니다. 다음 로그인 때 임시 비밀번호를 변경해야 합니다.</p>
-        <label>임시 비밀번호<input name="password" type="password" autoComplete="new-password" minLength={12} maxLength={1024} required /></label>
+        <label>임시 비밀번호<input name="password" type="password" autoComplete="new-password" maxLength={1024} required /></label>
         <label><input type="checkbox" required /> 비밀번호 초기화 확인</label>
       </>}
       {editor.kind === 'org' && <>

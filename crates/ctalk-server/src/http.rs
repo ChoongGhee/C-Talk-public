@@ -13,7 +13,8 @@ use axum::{
 use ctalk_protocol::{
     Discovery, ErrorBody, ErrorCode, InitialPasswordChange, Lease, LoginRequest, LoginResponse,
     DIRECTORY_PATH, DIRECT_ROOM_PATH, DISCOVERY_PATH, INITIAL_PASSWORD_PATH, LOGIN_PATH,
-    PROFILE_AVATAR_PATH, RENEW_PATH, REQUEST_ID_HEADER, ROOMS_PATH, SESSION_PATH, SYNC_PATH, VERSION, WS_PATH,
+    PROFILE_AVATAR_PATH, RENEW_PATH, REQUEST_ID_HEADER, ROOMS_PATH, SESSION_PATH, SYNC_PATH,
+    VERSION, WS_PATH,
 };
 use ctalk_protocol::{HISTORY_CHECK_PATH, HISTORY_FILE_LIMIT, HISTORY_IMPORT_PATH};
 use serde::Serialize;
@@ -122,7 +123,10 @@ pub fn router(state: auth::State) -> Router {
             }),
         )
         .route(LOGIN_PATH, post(login))
-        .route(INITIAL_PASSWORD_PATH, post(change_initial_password))
+        .route(
+            INITIAL_PASSWORD_PATH,
+            post(change_initial_password).put(change_password),
+        )
         .route(RENEW_PATH, post(renew))
         .route(SESSION_PATH, delete(logout))
         .route(WS_PATH, get(socket::upgrade))
@@ -327,6 +331,16 @@ async fn change_initial_password(
     body: Result<Json<InitialPasswordChange>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
     auth::change_initial_password(&state, json_input(body)?).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn change_password(
+    State(state): State<auth::State>,
+    headers: HeaderMap,
+    body: Result<Json<ctalk_protocol::PasswordChange>, JsonRejection>,
+) -> Result<StatusCode, ApiError> {
+    let digest = bearer(&headers)?;
+    auth::change_password(&state, &digest, json_input(body)?).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

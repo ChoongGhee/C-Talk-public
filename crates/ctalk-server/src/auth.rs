@@ -5,7 +5,8 @@ use argon2::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use ctalk_protocol::{
-    ErrorCode, InitialPasswordChange, Lease, LoginRequest, LoginResponse, Role, UserView,
+    ErrorCode, InitialPasswordChange, Lease, LoginRequest, LoginResponse, PasswordChange, Role,
+    UserView,
 };
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
@@ -107,10 +108,7 @@ pub async fn create_user<'e>(
 }
 
 fn validate_new_password(password: &str) -> Result<(), ApiError> {
-    if password.chars().count() < 12
-        || password.len() > MAX_PASSWORD_BYTES
-        || password.trim().is_empty()
-    {
+    if password.len() > MAX_PASSWORD_BYTES || password.trim().is_empty() {
         return Err(ApiError(ErrorCode::InvalidPassword));
     }
     Ok(())
@@ -194,11 +192,19 @@ async fn verified_hash(
     let hash: Arc<str> = hash
         .map(Into::into)
         .unwrap_or_else(|| state.dummy_hash.clone());
-    let tested_hash = hash.clone();
-    let replacement_hash = tokio::task::spawn_blocking(move || {
+    let replacement_hash = verify_password_hash(hash.clone(), password, replacement, slot).await?;
+    Ok((hash, replacement_hash))
+}
+
+async fn verify_password_hash(
+    hash: Arc<str>,
+    password: String,
+    replacement: Option<String>,
+    slot: OwnedSemaphorePermit,
+) -> Result<Option<String>, ApiError> {
+    tokio::task::spawn_blocking(move || {
         let _slot = slot;
-        let parsed =
-            PasswordHash::new(&tested_hash).map_err(|_| ApiError(ErrorCode::Unavailable))?;
+        let parsed = PasswordHash::new(&hash).map_err(|_| ApiError(ErrorCode::Unavailable))?;
         Argon2::default()
             .verify_password(password.as_bytes(), &parsed)
             .map_err(|_| ApiError(ErrorCode::AuthFailed))?;
@@ -212,8 +218,7 @@ async fn verified_hash(
             .transpose()
     })
     .await
-    .map_err(|_| ApiError(ErrorCode::Unavailable))??;
-    Ok((hash, replacement_hash))
+    .map_err(|_| ApiError(ErrorCode::Unavailable))?
 }
 
 async fn checked_account(
@@ -255,6 +260,50 @@ pub async fn change_initial_password(
         .bind(replacement.ok_or(ApiError(ErrorCode::Unavailable))?)
         .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn change_password(
+    state: &State,
+    digest: &[u8],
+    input: PasswordChange,
+) -> Result<(), ApiError> {
+    validate_new_password(&input.new_password)?;
+    if !(1..=MAX_PASSWORD_BYTES).contains(&input.current_password.len()) {
+        return Err(ApiError(ErrorCode::InvalidRequest));
+    }
+    let hash: Arc<str> = {
+        let mut db = state.pool.acquire().await?;
+        let principal = authenticate(&mut db, digest).await?;
+        sqlx::query_scalar::<_, String>("SELECT password_hash FROM users WHERE user_id=$1")
+            .bind(principal.user_id)
+            .fetch_one(&mut *db)
+            .await?
+            .into()
+    };
+    let replacement = verify_password_hash(
+        hash.clone(),
+        input.current_password,
+        Some(input.new_password),
+        state.password_slot()?,
+    )
+    .await?
+    .ok_or(ApiError(ErrorCode::Unavailable))?;
+
+    let mut tx = state.pool.begin().await?;
+    let principal = lock_account(&mut tx, digest).await?;
+    let changed = sqlx::query(
+        "UPDATE users SET password_hash=$2 WHERE user_id=$1 AND password_hash=$3 AND NOT must_change_password",
+    )
+    .bind(principal.user_id)
+    .bind(replacement)
+    .bind(hash.as_ref())
+    .execute(&mut *tx)
+    .await?;
+    if changed.rows_affected() != 1 {
+        return Err(ApiError(ErrorCode::AuthFailed));
+    }
     tx.commit().await?;
     Ok(())
 }

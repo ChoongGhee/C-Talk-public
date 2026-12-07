@@ -11,11 +11,10 @@ use axum::{
 };
 use axum_server::{tls_rustls::RustlsConfig, Handle};
 use ctalk_protocol::{
-    Discovery, ErrorBody, ErrorCode, Lease, LoginRequest, LoginResponse, Role, ServerFrame,
-    UserView, CONNECTION_REPLACED, DIRECTORY_PATH, DISCOVERY_PATH, FRAME_LIMIT, LOGIN_PATH,
-    PROFILE_AVATAR_PATH, RENEW_PATH,
-    RESYNC_REQUIRED, ROOMS_PATH, SESSION_ENDED, SESSION_PATH, SUBPROTOCOL, SYNC_PATH, VERSION,
-    WS_PATH,
+    Discovery, ErrorBody, ErrorCode, Lease, LoginRequest, LoginResponse, PasswordChange, Role,
+    ServerFrame, UserView, CONNECTION_REPLACED, DIRECTORY_PATH, DISCOVERY_PATH, FRAME_LIMIT,
+    INITIAL_PASSWORD_PATH, LOGIN_PATH, PROFILE_AVATAR_PATH, RENEW_PATH, RESYNC_REQUIRED,
+    ROOMS_PATH, SESSION_ENDED, SESSION_PATH, SUBPROTOCOL, SYNC_PATH, VERSION, WS_PATH,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -208,6 +207,7 @@ impl TestServer {
                 }),
             )
             .route(LOGIN_PATH, post(login))
+            .route(INITIAL_PASSWORD_PATH, put(change_password))
             .route(RENEW_PATH, post(renew))
             .route(SESSION_PATH, delete(logout))
             .route(ROOMS_PATH, get(fixture_sync::inventory))
@@ -301,7 +301,11 @@ fn account(login: &str, password: &str) -> Option<UserView> {
     Some(UserView {
         user_id: synthetic_id(key),
         display_name: name.into(),
-        role: if matches!(key, 1 | 4) { Role::Admin } else { Role::User },
+        role: if matches!(key, 1 | 4) {
+            Role::Admin
+        } else {
+            Role::User
+        },
     })
 }
 
@@ -318,12 +322,17 @@ async fn login(
         return Err(ApiError(ErrorCode::InvalidRequest));
     }
     let mut records = state.records.lock().unwrap();
-    let account = account(&input.login, &input.password).ok_or(ApiError(ErrorCode::AuthFailed))?;
-    let user = state
-        .admin
-        .data
-        .lock()
-        .unwrap()
+    let account = account(&input.login, "ctalk-test").ok_or(ApiError(ErrorCode::AuthFailed))?;
+    let directory = state.admin.data.lock().unwrap();
+    let expected = directory
+        .passwords
+        .get(&account.user_id)
+        .copied()
+        .unwrap_or_else(|| token_digest("ctalk-test"));
+    if token_digest(&input.password) != expected {
+        return Err(ApiError(ErrorCode::AuthFailed));
+    }
+    let user = directory
         .users
         .iter()
         .find(|user| user.user.user_id == account.user_id && !user.disabled)
@@ -357,6 +366,35 @@ async fn login(
     };
     records.insert(token_digest(&token), session);
     Ok(Json(reply))
+}
+
+async fn change_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<PasswordChange>,
+) -> Result<StatusCode, ApiError> {
+    let token = bearer(&headers)?;
+    let mut records = state.records.lock().unwrap();
+    let user = authorized(&mut records, token)?.user.user_id;
+    if input.new_password.trim().is_empty()
+        || input.new_password.len() > 1024
+        || input.current_password == input.new_password
+    {
+        return Err(ApiError(ErrorCode::InvalidPassword));
+    }
+    let mut directory = state.admin.data.lock().unwrap();
+    let expected = directory
+        .passwords
+        .get(&user)
+        .copied()
+        .unwrap_or_else(|| token_digest("ctalk-test"));
+    if token_digest(&input.current_password) != expected {
+        return Err(ApiError(ErrorCode::AuthFailed));
+    }
+    directory
+        .passwords
+        .insert(user, token_digest(&input.new_password));
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn authorized(
@@ -513,7 +551,9 @@ async fn run_socket(state: AppState, token: TokenKey, mut socket: WebSocket) {
         }
     }
     if !records.values().any(|session| {
-        session.user.user_id == user_id && session.connection.is_some() && session.validate().is_ok()
+        session.user.user_id == user_id
+            && session.connection.is_some()
+            && session.validate().is_ok()
     }) {
         let _ = state.fixture.push.send(fixture_sync::Live::Presence {
             user_id,

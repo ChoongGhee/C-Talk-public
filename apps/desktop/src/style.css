@@ -1918,6 +1918,9 @@ kbd {
   gap: 8px;
   margin-top: 8px;
 }
+.settings-password {
+  margin-top: 8px;
+}
 .compose-actions .icon:disabled {
   opacity: 0.4;
 }
