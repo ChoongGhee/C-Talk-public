@@ -243,21 +243,18 @@ impl SessionManager {
         room: Uuid,
         before: Option<Seq>,
     ) -> Result<Vec<MessageView>, ClientError> {
-        let cache = self
-            .cache
-            .read()
-            .unwrap()
-            .clone()
-            .ok_or(ClientError::Network)?;
-        let snapshot = self.snapshot();
-        let rooms = snapshot.rooms.ok_or(ClientError::Network)?;
-        if !rooms.rooms.iter().any(|item| item.room_id == room)
-            || cache.epoch() != rooms.membership_version
-        {
-            return Err(ClientError::Remote(ErrorCode::RoomNotFound));
-        }
-        let messages = cache.messages(room, before, 100).await?;
-        if cache.epoch() != rooms.membership_version
+        self.cached_message_window(room, before, 100).await
+    }
+
+    async fn cached_message_window(
+        &self,
+        room: Uuid,
+        before: Option<Seq>,
+        limit: usize,
+    ) -> Result<Vec<MessageView>, ClientError> {
+        let (cache, epoch) = self.visible_cache(room)?;
+        let messages = cache.messages(room, before, limit).await?;
+        if cache.epoch() != epoch
             || !self
                 .cache
                 .read()
@@ -268,6 +265,16 @@ impl SessionManager {
             return Err(ClientError::Remote(ErrorCode::RoomNotFound));
         }
         Ok(messages)
+    }
+
+    pub async fn has_older_messages(&self, room: Uuid, before: Seq) -> Result<bool, ClientError> {
+        if !self.cached_message_window(room, Some(before), 1).await?.is_empty() {
+            return Ok(true);
+        }
+        if before.0 <= 1 || self.snapshot().phase != Phase::Ready {
+            return Ok(false);
+        }
+        self.query(QueryKind::OlderExists { room, before }).await
     }
 
     pub async fn room_previews(&self) -> Result<Vec<RoomPreview>, ClientError> {
@@ -364,6 +371,56 @@ impl SessionManager {
         self.finish_session(session.session_id, ())
     }
 
+    pub async fn upload_attachment(
+        &self,
+        room: Uuid,
+        file: &ctalk_protocol::AttachmentView,
+        stream: impl futures_util::Stream<Item = Result<Vec<u8>, std::io::Error>> + Send + 'static,
+    ) -> Result<ctalk_protocol::AttachmentView, ClientError> {
+        let session = self.running_session().await?;
+        let mut state = self.subscribe();
+        // Creating a first direct room can invalidate the cached membership before upload starts.
+        let phase = timeout(
+            Duration::from_secs(12),
+            state.wait_for(|view| {
+                view.session_id != Some(session.session_id) || view.phase != Phase::Connecting
+            }),
+        )
+        .await
+        .map_err(|_| ClientError::Network)?
+        .map_err(|_| ClientError::Network)?
+        .phase;
+        self.finish_session(session.session_id, ())?;
+        if phase != Phase::Ready {
+            return Err(ClientError::Network);
+        }
+        let saved = self
+            .api
+            .upload_attachment(&session.session_token, room, file, stream)
+            .await?;
+        self.finish_session(session.session_id, saved)
+    }
+
+    pub async fn fetch_attachment(
+        &self,
+        room: Uuid,
+        file: &ctalk_protocol::AttachmentView,
+        output: &mut (impl tokio::io::AsyncWrite + Unpin + Send),
+        progress: impl FnMut(u64) + Send,
+    ) -> Result<(), ClientError> {
+        let session = self.ready_session(false).await?;
+        self.api
+            .fetch_attachment(&session.session_token, room, file, output, progress)
+            .await?;
+        self.finish_session(session.session_id, ())
+    }
+
+    pub async fn discard_attachment(&self, room: Uuid, id: Uuid) -> Result<(), ClientError> {
+        let session = self.ready_session(false).await?;
+        self.api.discard_attachment(&session.session_token, room, id).await?;
+        self.finish_session(session.session_id, ())
+    }
+
     pub async fn change_password(
         &self,
         input: ctalk_protocol::PasswordChange,
@@ -391,14 +448,17 @@ impl SessionManager {
         self.finish_session(session.session_id, reply)
     }
 
-    async fn ready_session(&self, admin: bool) -> Result<Arc<LoginResponse>, ClientError> {
-        let session = self
-            .worker
+    async fn running_session(&self) -> Result<Arc<LoginResponse>, ClientError> {
+        self.worker
             .lock()
             .await
             .as_ref()
             .map(|worker| worker.session.clone())
-            .ok_or(ClientError::Network)?;
+            .ok_or(ClientError::Network)
+    }
+
+    async fn ready_session(&self, admin: bool) -> Result<Arc<LoginResponse>, ClientError> {
+        let session = self.running_session().await?;
         let view = self.snapshot();
         if view.phase != Phase::Ready || view.session_id != Some(session.session_id) {
             return Err(ClientError::Network);

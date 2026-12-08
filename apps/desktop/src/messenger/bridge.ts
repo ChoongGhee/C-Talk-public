@@ -1,6 +1,7 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core'
 import { nativeChat } from './nativeChat'
 import { loggedInvoke } from '../diagnostics'
+import type { MessageAttachment } from './attachmentTransfer'
 
 let native = false
 export function enableNativeBridge() { native = true }
@@ -25,7 +26,7 @@ export type Message = {
   id: string
   eventId: string
   roomId: string
-  senderId: string
+  senderId: string | null
   senderName: string
   text: string
   sentAt: number
@@ -37,6 +38,7 @@ export type Message = {
   deleted?: boolean
   system?: boolean
   imported?: string
+  attachments?: MessageAttachment[]
   view?: string
 }
 export type PollSnapshot = {

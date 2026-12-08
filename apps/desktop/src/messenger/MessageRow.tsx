@@ -1,6 +1,8 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Ellipsis, MessageSquareMore, Reply, SmilePlus } from 'lucide-react'
+import { isMenuKey, type MenuAnchor } from '../ContextMenu'
 import { Avatar } from './Avatar'
+import { MessageAttachments } from './Attachments'
 import { trace } from '../diagnostics'
 import {
   errorMessage,
@@ -11,9 +13,10 @@ import {
 import { emojiById, ReactionPicker, useReactionPreferences } from './reactions'
 import { useChat } from './store'
 import { PollCard } from './Poll'
-import { MessageText } from './MessageText'
+import { MessageText, SearchMarkedText } from './MessageText'
 import { isEmojiOnly } from './emojiText'
 import { ReadReceipt } from './ReadReceipt'
+import { canRespondToMessage, replyToMessage } from './messageActions'
 
 export const deliveryLabels = {
   pending: '전송 대기',
@@ -26,11 +29,6 @@ const time = new Intl.DateTimeFormat('ko-KR', {
   minute: '2-digit',
   hour12: false,
 })
-const canExtend = (message: Message) =>
-  !message.deleted && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-    message.id,
-  )
-
 function ReplyQuote({ roomId, id }: { roomId: string; id: string }) {
   const change = useChat((state) => state.changes['message:' + id])
   const goTo = useChat((state) => state.goToMessage)
@@ -71,7 +69,7 @@ function ReplyQuote({ roomId, id }: { roomId: string; id: string }) {
           {original ? (
             <>
               <b>{original.senderName}</b>
-              <span>{original.text}</span>
+              <span>{original.text || original.attachments?.[0]?.name}</span>
             </>
           ) : original === undefined ? (
             '원문을 불러오는 중…'
@@ -89,19 +87,18 @@ function ReplyQuote({ roomId, id }: { roomId: string; id: string }) {
   )
 }
 
-function EmojiMessage({ text }: { text: string }) {
-  return <span className="emoji-message">{text}</span>
-}
-
-const MessageContent = memo(function MessageContent({ message, userId }: {
+const MessageContent = memo(function MessageContent({ message, userId, searchTerm }: {
   message: Message
   userId?: string
+  searchTerm?: string
 }) {
   if (message.isPoll) return <PollCard message={message} />
-  const emoji = !message.deleted && !message.mentions.length && isEmojiOnly(message.text)
+  const emoji = !message.deleted && !message.mentions.length && !message.attachments?.length && isEmojiOnly(message.text)
   return <div className={emoji ? 'emoji-content' : 'bubble'}>
     {message.replyTo && <ReplyQuote roomId={message.roomId} id={message.replyTo} />}
-    {emoji ? <EmojiMessage text={message.text} /> : <MessageText message={message} userId={userId} />}
+    {emoji ? <span className="emoji-message"><SearchMarkedText text={message.text} searchTerm={searchTerm} /></span>
+      : message.text && <MessageText message={message} userId={userId} searchTerm={searchTerm} />}
+    <MessageAttachments message={message} />
   </div>
 })
 
@@ -112,6 +109,7 @@ export const MessageRow = memo(function MessageRow({
   groupEnd,
   nextSentPosition,
   showMenu,
+  menuOpen,
   editor,
 }: {
   message: Message
@@ -119,7 +117,8 @@ export const MessageRow = memo(function MessageRow({
   grouped: boolean
   groupEnd: boolean
   nextSentPosition?: Message['position']
-  showMenu: (message: Message, anchor: HTMLButtonElement) => void
+  showMenu: (message: Message, anchor: MenuAnchor) => void
+  menuOpen: boolean
   editor?: ReactNode
 }) {
   const userId = useChat((state) => state.user?.id)
@@ -142,7 +141,6 @@ export const MessageRow = memo(function MessageRow({
   const reactionChange = useChat(
     (state) => state.changes['reaction:' + message.id],
   )
-  const reply = useChat((state) => state.reply)
   const quick = useReactionPreferences((state) => state.quick)
   const live = useChat((state) => !state.native || state.online)
   const native = useChat((state) => state.native)
@@ -157,9 +155,10 @@ export const MessageRow = memo(function MessageRow({
   const [hovered, setHovered] = useState(false)
   const [keyboard, setKeyboard] = useState(false)
   const [dismissed, setDismissed] = useState(false)
-  const enabled = canExtend(message) && (!native || message.delivery === 'sent')
-  const own = !message.imported && userId === message.senderId
-  const showTime = groupEnd || (own && message.delivery !== 'sent')
+  const enabled = canRespondToMessage(message, native)
+  const own = userId !== undefined && userId === message.senderId
+  const showDelivery = own && !message.imported
+  const showTime = groupEnd || (showDelivery && message.delivery !== 'sent')
   const sentTime = time.format(message.sentAt)
   const showTools = (hovered || keyboard) && !dismissed && !editor && !picker
   const leaveTools = (target: EventTarget | null) => {
@@ -291,7 +290,7 @@ export const MessageRow = memo(function MessageRow({
         tabIndex={0}
         className={
           'message' + (own ? ' own' : '') + (grouped ? ' grouped' : '')
-          + (groupEnd ? '' : ' group-continues') + (highlight ? ' highlighted' : '')
+          + (groupEnd ? '' : ' group-continues') + (highlight && !highlight.searchTerm ? ' highlighted' : '')
         }
         aria-label={message.senderName + ' ' + sentTime}
         onFocus={(event) => {
@@ -303,6 +302,11 @@ export const MessageRow = memo(function MessageRow({
           if (!event.currentTarget.contains(event.relatedTarget)) setKeyboard(false)
         }}
         onKeyDown={(event) => {
+          if (!editor && !picker && event.target === event.currentTarget && surface.current && isMenuKey(event.nativeEvent)) {
+            event.preventDefault()
+            showMenu(message, { element: surface.current, focus: event.currentTarget })
+            return
+          }
           if (event.key === 'Escape' && showTools) {
             event.stopPropagation()
             setDismissed(true)
@@ -311,7 +315,7 @@ export const MessageRow = memo(function MessageRow({
         }}
       >
         {!own && !grouped && (
-          <Avatar member={{ id: message.senderId, name: message.senderName }} />
+          <Avatar member={message.senderId ? { id: message.senderId, name: message.senderName } : undefined} />
         )}
         <div className="msg-content">
           {(!grouped || message.imported || (message.editedAt && !message.deleted)) && <div className="byline">
@@ -322,17 +326,26 @@ export const MessageRow = memo(function MessageRow({
           </div>}
           <div className="message-body">
             <div className="message-surface" ref={surface}
+              onContextMenu={(event) => {
+                if (event.defaultPrevented || editor || picker || !article.current) return
+                event.preventDefault()
+                showMenu(message, {
+                  element: event.currentTarget,
+                  focus: article.current,
+                  point: { x: event.clientX, y: event.clientY },
+                })
+              }}
               onMouseEnter={() => {
                 setDismissed(false)
                 setHovered(true)
               }}
               onMouseLeave={(event) => leaveTools(event.relatedTarget)}
             >
-              {editor ?? <MessageContent message={message} userId={userId} />}
+              {editor ?? <MessageContent message={message} userId={userId} searchTerm={highlight?.searchTerm} />}
             </div>
             {(showTime || readLabel !== null) && <div className="message-meta">
               {showTime && <time>{sentTime}</time>}
-              {showTime && own && <small data-delivery={message.delivery}>{deliveryLabels[message.delivery]}</small>}
+              {showTime && showDelivery && <small data-delivery={message.delivery}>{deliveryLabels[message.delivery]}</small>}
               {readLabel !== null && <ReadReceipt roomId={message.roomId} position={message.position} label={readLabel} />}
             </div>}
           </div>
@@ -411,14 +424,18 @@ export const MessageRow = memo(function MessageRow({
             title="답장"
             aria-label="답장"
             disabled={!enabled}
-            onClick={() => { trace('reply_selected'); reply(message.roomId, message) }}
+            onClick={() => replyToMessage(message)}
           >
             <Reply />
           </button>
           <button
             title="더보기"
             aria-label="더보기"
-            onClick={(event) => showMenu(message, event.currentTarget)}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onClick={(event) => {
+              if (article.current) showMenu(message, { element: event.currentTarget, focus: article.current })
+            }}
           >
             <Ellipsis />
           </button>

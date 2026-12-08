@@ -8,6 +8,7 @@ import { useChat } from './messenger/store'
 import { observeFrontend, trace } from './diagnostics'
 import { DiagnosticsButton } from './ui'
 import { AppUpdate } from './AppUpdate'
+import { TextContextMenu } from './TextContextMenu'
 import logo from '../src-tauri/icons/icon.png'
 import './style.css'
 
@@ -127,4 +128,9 @@ class AppBoundary extends Component<{ children: ReactNode }, { failed: boolean }
 }
 
 observeFrontend()
-createRoot(document.getElementById('root')!).render(<AppBoundary><App /></AppBoundary>)
+for (const type of ['dragover', 'drop'] as const) {
+  document.addEventListener(type, (event) => {
+    if (event.dataTransfer?.types.includes('Files')) event.preventDefault()
+  })
+}
+createRoot(document.getElementById('root')!).render(<AppBoundary><App /><TextContextMenu /></AppBoundary>)

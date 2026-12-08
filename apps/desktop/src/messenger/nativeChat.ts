@@ -3,6 +3,7 @@ import { loggedInvoke } from '../diagnostics'
 import type { Member, Mention, Message, NetworkUpdate, PollSnapshot, ReactionSummary } from './bridge'
 import type { DirectorySnapshot } from './MemberDirectory'
 import { historyFormats, type HistoryFormat } from './historyFiles'
+import type { MessageAttachment } from './attachmentTransfer'
 
 export type RoomPreview = {
   roomId: string
@@ -19,6 +20,7 @@ type ServerMessage = {
   importedByline?: { name: string; userId?: string; source?: HistoryFormat }
   replyToMessageId: string | null; mentions: Mention[]
   reactions: { reactionId: string; userIds: string[] }[]; poll: Poll | null
+  attachments?: MessageAttachment[]
 }
 type WireBody = { kind: string; data: Record<string, unknown> }
 type InteractionKind = 'reaction.set' | 'poll.vote' | 'poll.close'
@@ -65,15 +67,16 @@ function name(roomId: string, userId: string) {
 function message(view: ServerMessage): Message {
   return {
     id: view.messageId, eventId: '', roomId: view.roomId, position: view.messageSeq,
-    senderId: view.importedByline?.userId ?? view.senderId,
+    senderId: view.importedByline ? view.importedByline.userId ?? null : view.senderId,
     senderName: view.importedByline?.name ?? name(view.roomId, view.senderId),
     text: view.kind === 'deleted' ? '삭제된 메시지' : view.text ?? view.poll?.title ?? '',
     sentAt: Date.parse(view.createdAt), delivery: 'sent', replyTo: view.replyToMessageId,
     editedAt: view.editedAt,
     mentions: view.mentions, isPoll: view.kind === 'poll', deleted: view.kind === 'deleted',
     system: view.system,
+    attachments: view.attachments,
     imported: view.importedByline && (view.importedByline.source && historyFormats[view.importedByline.source] || '가져온 이력'),
-    view: JSON.stringify([view.reactions, view.poll, view.mentions, view.importedByline, view.editedAt]),
+    view: JSON.stringify([view.reactions, view.poll, view.mentions, view.importedByline, view.editedAt, view.attachments]),
   }
 }
 function optimistic(entry: Pending): Message {
@@ -156,24 +159,30 @@ export const nativeChat = {
     names.set(roomId, view)
     return view
   },
+  hasOlder: (roomId: string, before: string) => invoke<boolean>('has_older_messages', { roomId, before }),
   messages: async (roomId: string, before: number | string | null) => {
     if (before !== null && session?.phase === 'ready')
       return page(await invoke<ServerPage>('get_history_page', { roomId, before: String(before) }))
     const messages = await loggedInvoke<ServerMessage[]>('get_cached_messages', { roomId, before: before === null ? null : String(before) })
     let pending: Pending[] = []
-    const first = messages[0]?.messageSeq
     if (before === null) {
       pending = await invoke<Pending[]>('native_pending', { roomId })
       pendingByRoom.set(roomId, pending)
     }
-    const items = messages.map(message)
+    let start = 0
+    if (before === null) {
+      // The cache may also contain a separate window opened by history search.
+      start = Math.max(0, messages.length - 1)
+      while (start > 0 && BigInt(messages[start - 1].messageSeq) + 1n === BigInt(messages[start].messageSeq)) start -= 1
+    }
+    const items = messages.slice(start).map(message)
     if (before === null) {
       for (const entry of pending) {
         if (entry.command.kind === 'message.create'
           && !items.some((item) => item.id === entry.command.data.messageId)) items.push(optimistic(entry))
       }
     }
-    return { items, before: first && first !== '1' ? first : null }
+    return { items, before: null }
   },
   get: async (roomId: string, id: string) => {
     const found = await invoke<ServerMessage | null>('native_message', { roomId, id })

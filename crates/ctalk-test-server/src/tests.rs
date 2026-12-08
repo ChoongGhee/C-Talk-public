@@ -490,6 +490,8 @@ async fn eventually<F: std::future::Future<Output = bool>>(mut check: impl FnMut
 
 #[tokio::test]
 async fn recovers_socket_gaps_duplicates_and_expired_cursor_from_the_shared_contract() {
+    use ctalk_protocol::Seq;
+
     let (server, api) = fixture(settings()).await;
     let manager = manager(api);
     manager
@@ -619,6 +621,29 @@ async fn recovers_socket_gaps_duplicates_and_expired_cursor_from_the_shared_cont
     assert_eq!(
         messages.first().unwrap().message_seq,
         ctalk_protocol::Seq(76)
+    );
+    assert!(manager
+        .cached_messages(room_id, Some(Seq(76)))
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(manager.has_older_messages(room_id, Seq(76)).await.unwrap());
+    let previous = {
+        let mut catalog = server.state.fixture.data.lock().unwrap();
+        catalog.rooms[0].messages.drain(..75).collect::<Vec<_>>()
+    };
+    assert!(!manager.has_older_messages(room_id, Seq(76)).await.unwrap());
+    server.state.fixture.data.lock().unwrap().rooms[0]
+        .messages
+        .splice(0..0, previous);
+    assert!(!manager.has_older_messages(room_id, Seq(1)).await.unwrap());
+    assert!(matches!(
+        manager.has_older_messages(Uuid::new_v4(), Seq(76)).await,
+        Err(ClientError::Remote(ErrorCode::RoomNotFound))
+    ));
+    assert_eq!(
+        manager.cached_messages(room_id, None).await.unwrap().len(),
+        50
     );
     let page = manager
         .load_history(room_id, ctalk_protocol::Seq(76))

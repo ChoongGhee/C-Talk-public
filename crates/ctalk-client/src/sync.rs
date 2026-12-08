@@ -24,6 +24,10 @@ pub(crate) struct QueryRequest {
 }
 
 pub(crate) enum QueryKind {
+    OlderExists {
+        room: Uuid,
+        before: Seq,
+    },
     History {
         room: Uuid,
         boundary: Seq,
@@ -646,6 +650,11 @@ async fn load_query(
     kind: QueryKind,
 ) -> Result<serde_json::Value, ClientError> {
     match &kind {
+        QueryKind::OlderExists { room, before } => {
+            let page = api.history_page(token, *room, *before, Some(1)).await?;
+            check_query_membership(cache, *room, page.room_id, page.membership_id).await?;
+            return Ok(serde_json::Value::Bool(!page.messages.is_empty()));
+        }
         QueryKind::Directory => {
             return serde_json::to_value(api.users(token).await?).map_err(|_| ClientError::Protocol)
         }
@@ -655,15 +664,7 @@ async fn load_query(
         }
         QueryKind::Search { room, text, before } => {
             let result = api.search(token, *room, text, *before).await?;
-            let rooms = cache.rooms().await?;
-            if result.room_id != *room
-                || rooms.membership_version != cache.epoch()
-                || !rooms.rooms.iter().any(|entry| {
-                    entry.room_id == *room && entry.membership_id == result.membership_id
-                })
-            {
-                return Err(ClientError::Remote(ErrorCode::RoomNotFound));
-            }
+            check_query_membership(cache, *room, result.room_id, result.membership_id).await?;
             return serde_json::to_value(result).map_err(|_| ClientError::Protocol);
         }
         _ => (),
@@ -721,6 +722,25 @@ async fn load_query(
         }
     }
     Err(ClientError::Network)
+}
+
+async fn check_query_membership(
+    cache: &Cache,
+    room: Uuid,
+    response_room: Uuid,
+    membership: Uuid,
+) -> Result<(), ClientError> {
+    let rooms = cache.rooms().await?;
+    if response_room != room
+        || rooms.membership_version != cache.epoch()
+        || !rooms
+            .rooms
+            .iter()
+            .any(|entry| entry.room_id == room && entry.membership_id == membership)
+    {
+        return Err(ClientError::Remote(ErrorCode::RoomNotFound));
+    }
+    Ok(())
 }
 async fn publish(cache: &Cache, state: &watch::Sender<Snapshot>) -> Result<(), ClientError> {
     let rooms = cache.rooms().await?;

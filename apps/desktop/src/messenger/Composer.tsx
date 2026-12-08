@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom'
 import {
   AtSign,
   BarChart3,
+  Paperclip,
   Reply,
   SendHorizontal,
   Smile,
@@ -14,6 +15,7 @@ import type { DirectorySnapshot } from './MemberDirectory'
 import { PollComposer } from './Poll'
 import { EmojiPalette } from './reactions'
 import { noMentions, useChat } from './store'
+import { AttachmentDraftList } from './Attachments'
 
 type TextSelection = { start: number; end: number; direction: 'forward' | 'backward' | 'none' }
 type SlashCommand = {
@@ -33,6 +35,11 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
   const peer = useChat((state) => state.peer)
   const peerId = roomId ? '' : peer?.member.userId ?? ''
   const direct = useChat((state) => state.directDrafts[peerId])
+  const attachmentKey = peer ? 'peer:' + peer.member.userId : roomId
+  const attachments = useChat((state) => state.attachmentDrafts[attachmentKey])
+  const native = useChat((state) => state.native)
+  const hasAttachments = Boolean(attachments?.files.length)
+  const picking = useRef<HTMLInputElement>(null)
   const canSend = useChat((state) => room ? !state.native || (state.online && !room.archived)
     : !roomId && state.online && peer?.phase === 'new')
   const text = useChat((state) => roomId ? state.drafts[roomId] ?? '' : direct?.text ?? '')
@@ -83,7 +90,7 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
   ]
   const availableCommands = commands.filter((command) => command.run)
   const typedCommand = /^[ \t]*\/([\p{L}\p{N}_-]*)[ \t]*$/u.exec(text)?.[1].toLowerCase()
-  const commandQuery = !poll && !emojiSelection && !dismissed && !direct?.attempt && caret === text.length ? typedCommand : undefined
+  const commandQuery = !poll && !emojiSelection && !dismissed && !direct?.attempt && !hasAttachments && caret === text.length ? typedCommand : undefined
   const commandMatches = commandQuery === undefined ? [] : availableCommands.filter(
     ({ name, alias }) => name.startsWith(commandQuery) || alias?.startsWith(commandQuery),
   )
@@ -164,7 +171,7 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
   }
 
   function openPoll(fromCommand = false) {
-    if (!canSend || composing.current || busy.current) return
+    if (!canSend || composing.current || busy.current || attachments?.sending || attachments?.attempt) return
     setDismissed(true)
     setCandidate(null)
     setEmojiSelection(null)
@@ -194,7 +201,12 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
   }
 
   async function transmit() {
-    if (!canSend || composing.current || busy.current || !text.trim() || oversized) return
+    if (!canSend || composing.current || busy.current || attachments?.sending || (!text.trim() && !hasAttachments) || oversized) return
+    if (hasAttachments) {
+      trace('message_send')
+      await useChat.getState().sendAttachments(attachmentKey, roomId, text)
+      return
+    }
     if (!room) {
       trace('message_send')
       await useChat.getState().sendDirect(peerId)
@@ -216,20 +228,34 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
     }
   }
 
+  const canAttach = native && canSend && !sending && !direct?.attempt && !attachments?.sending && !attachments?.attempt && !poll
+  const retrying = (!attachments?.sending && (attachments?.attempt || (hasAttachments && attachments?.error)))
+    || (direct?.attempt && !direct.sending)
+  function attach(files: File[]) { if (canAttach) useChat.getState().addAttachments(attachmentKey, files) }
+
   return (
     <div className="compose-wrap">
       {direct?.sending && <p className="empty peer-send-status" role="status">첫 메시지를 보내는 중입니다.</p>}
       {direct?.attempt && !direct.sending && <p className="empty peer-send-status" role="status">
         전송 결과를 확인하지 못했습니다. 다시 시도하면 같은 요청을 확인합니다.
       </p>}
-      {(error || direct?.error || oversized) && (
+      {(error || direct?.error || attachments?.error || oversized) && (
         <p className="error" role="alert">
           {oversized
             ? '메시지는 UTF-8 기준 4,096바이트까지 보낼 수 있습니다.'
-            : direct?.error || error}
+            : attachments?.error || direct?.error || error}
         </p>
       )}
-      <div className="composer" onKeyDown={(event) => {
+      <div className="composer" onDragOver={(event) => {
+        if (event.dataTransfer.types.includes('Files')) {
+          event.preventDefault()
+          event.dataTransfer.dropEffect = canAttach ? 'copy' : 'none'
+        }
+      }} onDrop={(event) => {
+        if (!event.dataTransfer.files.length) return
+        event.preventDefault()
+        attach(Array.from(event.dataTransfer.files))
+      }} onKeyDown={(event) => {
         if (emojiSelection && event.key === 'Escape' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
           event.preventDefault()
           event.stopPropagation()
@@ -241,7 +267,7 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
             <Reply size={15} />
             <div>
               <b>{replyTo.senderName}에게 답장</b>
-              <span>{replyTo.text}</span>
+              <span>{replyTo.text || replyTo.attachments?.[0]?.name}</span>
             </div>
             <button
               className="icon"
@@ -310,9 +336,12 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
             ))}
           </div>
         )}
+        {hasAttachments && attachments && <AttachmentDraftList files={attachments.files} sending={Boolean(attachments.sending)}
+          locked={Boolean(attachments.attempt)} remove={(id) => useChat.getState().removeAttachment(attachmentKey, id)} />}
         <textarea
           ref={input}
           aria-label="메시지 작성"
+          data-clipboard-images={canAttach ? '' : undefined}
           placeholder={room?.selfChat ? '나에게 메시지 보내기'
             : (peer?.member.displayName ?? room?.name ?? '대화방') + '에 메시지 보내기'}
           aria-controls={suggestionList}
@@ -322,9 +351,16 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
               : undefined
           }
           value={text}
-          readOnly={Boolean(direct?.attempt)}
+          readOnly={Boolean(direct?.attempt || attachments?.attempt)}
           rows={2}
           onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+          onPaste={(event) => {
+            if (!canAttach) return
+            const images = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith('image/'))
+            if (!images.length) return
+            event.preventDefault()
+            attach(images)
+          }}
           onChange={(event) => {
             if (roomId) draft(roomId, event.target.value)
             else useChat.getState().draftDirect(peerId, event.target.value)
@@ -374,6 +410,14 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
         />
         <div className="compose-actions">
           <div>
+            {native && <>
+              <input ref={picking} type="file" multiple hidden aria-label="첨부할 파일 선택" onChange={(event) => {
+                attach(Array.from(event.currentTarget.files ?? []))
+                event.currentTarget.value = ''
+              }} />
+              <button type="button" className="icon" aria-label="파일 첨부" title="파일 첨부" disabled={!canAttach}
+                onClick={() => { trace('attachment_picker'); picking.current?.click() }}><Paperclip /></button>
+            </>}
             {room && (
               <>
                 <button
@@ -381,7 +425,7 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
                   className="icon"
                   aria-label="투표 만들기"
                   title="투표 만들기 · /투표"
-                  disabled={!canSend || sending}
+                  disabled={!canSend || sending || Boolean(attachments?.sending || attachments?.attempt)}
                   onClick={() => openPoll()}
                 >
                   <BarChart3 />
@@ -390,6 +434,7 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
                   className="icon"
                   aria-label="멘션 추가"
                   title="멘션 추가"
+                  disabled={Boolean(attachments?.attempt)}
                   onClick={() => {
                     const position = input.current?.selectionStart ?? text.length
                     insert(
@@ -409,7 +454,7 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
                   aria-haspopup="dialog"
                   aria-expanded={Boolean(emojiSelection)}
                   aria-controls={emojiSelection ? 'composer-emoji-picker' : undefined}
-                  disabled={sending}
+                  disabled={sending || Boolean(attachments?.attempt)}
                   onPointerDown={(event) => { if (composing.current) event.preventDefault() }}
                   onClick={() => {
                     const field = input.current
@@ -429,10 +474,10 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
             <span className="send-hint">Shift + Enter 줄바꿈</span>
             <button
               className="send-btn"
-              aria-label={direct?.attempt && !direct.sending ? '전송 다시 시도' : '메시지 전송'}
-              aria-busy={sending || Boolean(direct?.sending)}
+              aria-label={retrying ? '전송 다시 시도' : '메시지 전송'}
+              aria-busy={sending || Boolean(direct?.sending || attachments?.sending)}
               title="메시지 전송 (Enter)"
-              disabled={(!canSend && !exactCommand) || sending || direct?.sending || !text.trim() || oversized}
+              disabled={(!canSend && !exactCommand) || sending || direct?.sending || attachments?.sending || (!text.trim() && !hasAttachments) || oversized}
               onClick={() => exactCommand ? runCommand(exactCommand) : void transmit()}
             >
               <SendHorizontal size={16} />

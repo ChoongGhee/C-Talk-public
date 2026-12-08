@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 const PASSWORD: &str = "synthetic-step08!";
 
+mod attachments;
 mod messaging;
 
 async fn call(

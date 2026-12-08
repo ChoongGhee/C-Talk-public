@@ -1,6 +1,6 @@
-use crate::{auth::timestamp, http::ApiError, rooms::Room, search};
+use crate::{attachments, auth::timestamp, http::ApiError, rooms::Room, search};
 use ctalk_protocol::{
-    CommandBody, ErrorCode as Code, ImportedAuthor, MentionView, MessageKind, MessageView,
+    AttachmentView, CommandBody, ErrorCode as Code, ImportedAuthor, MentionView, MessageKind, MessageView,
     PollOptionView, PollView, ReactionView, RoomEventBody, Seq,
 };
 use sqlx::{types::Json, PgConnection};
@@ -24,6 +24,7 @@ struct Stored {
     mentions: Json<Vec<MentionView>>,
     reactions: Json<Vec<ReactionView>>,
     poll: Option<Json<PollView>>,
+    attachments: Json<Vec<AttachmentView>>,
 }
 
 async fn view(db: &mut PgConnection, room: Uuid, id: Uuid) -> Result<MessageView, ApiError> {
@@ -48,6 +49,10 @@ pub async fn views(
            COALESCE((SELECT jsonb_agg(jsonb_build_object('reactionId',reaction_id,'userIds',users) ORDER BY reaction_id)
                  FROM (SELECT reaction_id,jsonb_agg(user_id ORDER BY user_id) AS users FROM reactions
                        WHERE room_id=m.room_id AND message_id=m.message_id GROUP BY reaction_id) grouped),'[]') AS reactions,
+           COALESCE((SELECT jsonb_agg(jsonb_build_object('attachmentId',attachment_id,'name',name,
+                 'mediaType',media_type,'sizeBytes',size_bytes::text) ORDER BY ordinal)
+                 FROM attachments a WHERE a.room_id=m.room_id AND a.message_id=m.message_id
+                   AND m.deleted_at IS NULL),'[]') AS attachments,
            (SELECT jsonb_build_object('title',title,'closedEventSeq',closed_event_seq::text,
                'options', (SELECT jsonb_agg(jsonb_build_object('optionId',option_id,'label',label) ORDER BY ordinal)
                    FROM poll_options WHERE room_id=m.room_id AND message_id=m.message_id),
@@ -78,7 +83,7 @@ pub async fn views(
             mentions: m.mentions.0,
             reactions: m.reactions.0,
             poll: m.poll.map(|v| v.0),
-            attachments: Vec::new(),
+            attachments: m.attachments.0,
         })
         .collect())
 }
@@ -116,9 +121,10 @@ async fn validate_text(
     room: Uuid,
     text: &str,
     mentions: &[MentionView],
+    allow_empty: bool,
 ) -> Result<(), ApiError> {
     let size = text.chars().count();
-    if text.trim().is_empty() || text.contains('\0') || size > 4096 || mentions.len() > 64 {
+    if (!allow_empty && text.trim().is_empty()) || text.contains('\0') || size > 4096 || mentions.len() > 64 {
         return Err(ApiError(Code::InvalidRequest));
     }
     let mut end = 0;
@@ -215,7 +221,7 @@ pub async fn apply(
         if current.is_some() {
             return Err(ApiError(Code::MessageIdConflict));
         }
-        let (text, reply, mentions, poll) = match body {
+        let (text, reply, mentions, poll, files) = match body {
             MessageCreate {
                 text,
                 reply_to_message_id,
@@ -223,10 +229,7 @@ pub async fn apply(
                 attachment_ids,
                 ..
             } => {
-                if !attachment_ids.is_empty() {
-                    return Err(ApiError(Code::UnsupportedCommand));
-                }
-                validate_text(db, rid, text, mentions).await?;
+                validate_text(db, rid, text, mentions, !attachment_ids.is_empty()).await?;
                 if let Some(parent) = reply_to_message_id {
                     let visible: bool = sqlx::query_scalar(
                         "SELECT EXISTS(SELECT 1 FROM messages WHERE room_id=$1 AND message_id=$2 AND deleted_at IS NULL)",
@@ -240,6 +243,7 @@ pub async fn apply(
                     *reply_to_message_id,
                     mentions.as_slice(),
                     None,
+                    attachment_ids.as_slice(),
                 )
             }
             PollCreate { title, options, .. } => {
@@ -251,6 +255,7 @@ pub async fn apply(
                     None,
                     &[][..],
                     Some((title.trim(), options.as_slice())),
+                    &[][..],
                 )
             }
             _ => unreachable!(),
@@ -261,6 +266,7 @@ pub async fn apply(
             .bind(rid).bind(id).bind(seq).bind(actor).bind(if poll.is_some() { "poll" } else { "text" })
             .bind(text).bind(reply).bind(text.map(search::key)).execute(&mut *db).await?;
         store_mentions(db, rid, id, mentions).await?;
+        attachments::attach(db, rid, actor, id, files).await?;
         if let Some((title, options)) = poll {
             sqlx::query("INSERT INTO polls(room_id,message_id,title) VALUES($1,$2,$3)")
                 .bind(rid)
@@ -306,9 +312,9 @@ pub async fn apply(
             if kind != "text" {
                 return Err(ApiError(Code::InvalidRequest));
             }
-            validate_text(db, rid, text, mentions).await?;
             // An unchanged edit does not consume a room event sequence.
             let before = view(db, rid, id).await?;
+            validate_text(db, rid, text, mentions, !before.attachments.is_empty()).await?;
             let same_mentions =
                 before.mentions.len() == mentions.len()
                     && before.mentions.iter().zip(mentions).all(|(a, b)| {

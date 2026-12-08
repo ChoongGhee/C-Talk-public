@@ -211,6 +211,12 @@ pub struct AttachmentView {
     pub size_bytes: Seq,
 }
 
+pub const ATTACHMENTS_PER_MESSAGE: usize = 10;
+
+pub fn attachment_path(room_id: Uuid, attachment_id: Uuid) -> String {
+    format!("/api/v1/rooms/{room_id}/attachments/{attachment_id}")
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoomEvent {

@@ -1,6 +1,7 @@
-import { useState, type MouseEvent } from 'react'
+import { useState, type MouseEvent, type ReactNode } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import type { Message } from './bridge'
+import { searchMatches } from './searchMatches'
 
 const opening = new Map([[')', '('], [']', '['], ['}', '{']])
 
@@ -21,7 +22,33 @@ function linkEnd(candidate: string) {
   return end
 }
 
-function links(text: string, open: (event: MouseEvent<HTMLAnchorElement>, url: string) => void) {
+function searchRenderer(text: string, query?: string) {
+  const ranges = query ? searchMatches(text, query) : []
+  let match = 0
+  // The body, links and mentions render their slices in text order.
+  return (start: number, end: number): ReactNode => {
+    if (start === end || !ranges[match] || ranges[match].start >= end) return text.slice(start, end)
+    const parts: ReactNode[] = []
+    let offset = start
+    while (ranges[match] && ranges[match].start < end) {
+      const from = Math.max(start, ranges[match].start)
+      const through = Math.min(end, ranges[match].end)
+      parts.push(text.slice(offset, from), <mark className="search-match" key={from}>{text.slice(from, through)}</mark>)
+      offset = through
+      if (ranges[match].end > end) break
+      match += 1
+    }
+    parts.push(text.slice(offset, end))
+    return parts
+  }
+}
+
+export function SearchMarkedText({ text, searchTerm }: { text: string; searchTerm?: string }) {
+  return searchRenderer(text, searchTerm)(0, text.length)
+}
+
+function links(text: string, base: number, render: ReturnType<typeof searchRenderer>,
+  open: (event: MouseEvent<HTMLAnchorElement>, url: string) => void) {
   const parts = []
   let offset = 0
   for (const match of text.matchAll(/\bhttps?:\/\/[^\s<>"'“”‘’]+/giu)) {
@@ -30,18 +57,18 @@ function links(text: string, open: (event: MouseEvent<HTMLAnchorElement>, url: s
     try { url = new URL(label) }
     catch { continue }
     const start = match.index
-    parts.push(text.slice(offset, start), (
+    parts.push(render(base + offset, base + start), (
       <a key={start} href={url.href} onClick={(event) => open(event, url.href)}
         onAuxClick={(event) => { if (event.button === 1) open(event, url.href) }}>
-        {label}
+        {render(base + start, base + start + label.length)}
       </a>
     ))
     offset = start + label.length
   }
-  return [...parts, text.slice(offset)]
+  return [...parts, render(base + offset, base + text.length)]
 }
 
-export function MessageText({ message, userId }: { message: Message; userId?: string }) {
+export function MessageText({ message, userId, searchTerm }: { message: Message; userId?: string; searchTerm?: string }) {
   const [error, setError] = useState(false)
   function open(event: MouseEvent<HTMLAnchorElement>, url: string) {
     event.preventDefault()
@@ -49,20 +76,25 @@ export function MessageText({ message, userId }: { message: Message; userId?: st
     void invoke('open_message_link', { url }).catch(() => setError(true))
   }
   const chars = message.mentions.length ? Array.from(message.text) : null
+  const render = searchRenderer(message.text, searchTerm)
   let offset = 0
+  let base = 0
   return <>
     <span className="message-text">
       {chars && message.mentions.map((mention) => {
         const prefix = chars.slice(offset, mention.start).join('')
+        const before = links(prefix, base, render, open)
+        const start = base + prefix.length
+        base = start + chars.slice(mention.start, mention.end).join('').length
         const mine = mention.userId === userId
         offset = mention.end
         return <span key={mention.start}>
-          {links(prefix, open)}
+          {before}
           <mark className={mine ? 'mentioned-me' : undefined}
-            title={mine ? '나를 멘션했습니다' : undefined}>{chars.slice(mention.start, mention.end).join('')}</mark>
+            title={mine ? '나를 멘션했습니다' : undefined}>{render(start, base)}</mark>
         </span>
       })}
-      {links(chars ? chars.slice(offset).join('') : message.text, open)}
+      {links(message.text.slice(base), base, render, open)}
     </span>
     {error && <small className="error message-link-error" role="alert">기본 브라우저에서 링크를 열 수 없습니다.</small>}
   </>

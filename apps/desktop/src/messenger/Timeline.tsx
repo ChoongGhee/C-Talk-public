@@ -8,12 +8,14 @@ import {
 } from 'react'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
 import { ArrowDown } from 'lucide-react'
+import type { MenuAnchor } from '../ContextMenu'
 import { Modal } from '../ui'
 import { deliveryLabels, MessageRow } from './MessageRow'
 import type { Message } from './bridge'
 import { useChat } from './store'
 import { MessageEditor, newEditDraft, type EditDraft } from './MessageEditor'
 import { MessageMenu } from './MessageMenu'
+import { SearchMarkedText } from './MessageText'
 import type { RoomTool } from './RoomPanel'
 
 const date = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'full' })
@@ -21,7 +23,7 @@ const date = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'full' })
 function canGroup(previous: Message, next: Message) {
   const elapsed = next.sentAt - previous.sentAt
   return !previous.system && !next.system && !previous.deleted && !next.deleted
-    && previous.senderId === next.senderId && previous.imported === next.imported
+    && previous.senderId !== null && previous.senderId === next.senderId && previous.imported === next.imported
     && elapsed >= 0 && elapsed <= 5 * 60_000
 }
 
@@ -45,10 +47,13 @@ export const Timeline = memo(function Timeline({ tool }: { tool: RoomTool | null
   const readCycle = useRef(0)
   const previousTool = useRef(tool)
   const readingAllowed = useRef(!tool)
+  const menuVersion = useRef(0)
   const [bottom, setBottom] = useState(true)
   const [popup, setPopup] = useState<{
-    message: Message
-    anchor: HTMLButtonElement
+    messageId: string
+    roomId: string
+    anchor: MenuAnchor
+    version: number
   } | null>(null)
   const [info, setInfo] = useState<Message | null>(null)
   const [edit, setEdit] = useState<EditDraft | null>(null)
@@ -111,11 +116,15 @@ export const Timeline = memo(function Timeline({ tool }: { tool: RoomTool | null
     }
   }, [scheduleRead])
   useLayoutEffect(scheduleRead, [scheduleRead, rows, online])
-  const showMenu = useCallback(
-    (message: Message, anchor: HTMLButtonElement) =>
-      setPopup({ message, anchor }),
-    [],
-  )
+  const showMenu = useCallback((message: Message, anchor: MenuAnchor) => {
+    const next = { messageId: message.id, roomId: message.roomId, anchor, version: ++menuVersion.current }
+    setPopup((current) => !anchor.point && anchor.element instanceof HTMLButtonElement
+      && current?.anchor.element === anchor.element ? null : next)
+  }, [])
+  const menuMessage = popup?.roomId === roomId ? rows.find((row) => row.id === popup.messageId) : undefined
+  useLayoutEffect(() => {
+    if (popup && (!menuMessage || !popup.anchor.element.isConnected)) setPopup(null)
+  }, [popup, menuMessage])
   useEffect(() => {
     if (!highlight) return
     const index = useChat
@@ -132,12 +141,6 @@ export const Timeline = memo(function Timeline({ tool }: { tool: RoomTool | null
     return () => window.clearTimeout(timer)
   }, [highlight])
 
-  function close() {
-    const row = popup?.anchor.closest('article')
-    if (row?.isConnected) row.focus({ preventScroll: true })
-    setPopup(null)
-  }
-
   if (!rows.length)
     return (
       <div className="timeline timeline-empty" role="status">
@@ -146,6 +149,7 @@ export const Timeline = memo(function Timeline({ tool }: { tool: RoomTool | null
       </div>
     )
 
+  const jumpIndex = highlight ? rows.findIndex((row) => row.id === highlight.id) : -1
   return (
     <div className="timeline" aria-label="메시지 이력" onPointerUp={readFromTimeline} onWheel={readFromTimeline}>
       {before !== null && (
@@ -162,7 +166,8 @@ export const Timeline = memo(function Timeline({ tool }: { tool: RoomTool | null
         data={rows}
         scrollerRef={(element) => { scroller.current = element instanceof HTMLElement ? element : null }}
         firstItemIndex={firstIndex}
-        initialTopMostItemIndex={{ index: rows.length - 1, align: 'end' }}
+        initialTopMostItemIndex={jumpIndex >= 0 ? { index: jumpIndex, align: 'center' }
+          : { index: rows.length - 1, align: 'end' }}
         atBottomStateChange={(atEnd) => {
           setBottom(atEnd)
           scheduleRead()
@@ -183,7 +188,8 @@ export const Timeline = memo(function Timeline({ tool }: { tool: RoomTool | null
           if (message.system) {
             return <div className="entry" data-read-seq={message.position}>
               {heading && <div className="date-rule">{heading}</div>}
-              <p className="room-system-message">{message.text}
+              <p className="room-system-message">
+                <SearchMarkedText text={message.text} searchTerm={highlight?.id === message.id ? highlight.searchTerm : undefined} />
                 {message.imported && <> · {message.senderName} · {new Date(message.sentAt).toLocaleString('ko-KR')} · {message.imported}</>}
               </p>
             </div>
@@ -195,6 +201,7 @@ export const Timeline = memo(function Timeline({ tool }: { tool: RoomTool | null
             <MessageRow
               message={message}
               showMenu={showMenu}
+              menuOpen={menuMessage?.id === message.id}
               day={heading}
               grouped={grouped}
               groupEnd={!continues}
@@ -220,20 +227,18 @@ export const Timeline = memo(function Timeline({ tool }: { tool: RoomTool | null
           최근 메시지
         </button>
       )}
-      {popup && (
+      {popup && menuMessage && (
         <MessageMenu
-          {...popup}
-          close={close}
+          key={popup.version}
+          anchor={popup.anchor}
+          message={menuMessage}
+          close={() => setPopup((current) => current === popup ? null : current)}
           editorOpen={Boolean(edit && !rows.some((row) => row.id === edit.id && row.deleted))}
           startEdit={() => {
-            const latest = useChat.getState().rows.find((row) => row.id === popup.message.id)
+            const latest = useChat.getState().rows.find((row) => row.id === menuMessage.id)
             if (latest && !latest.deleted) setEdit(newEditDraft(latest))
-            setPopup(null)
           }}
-          details={() => {
-            setInfo(popup.message)
-            setPopup(null)
-          }}
+          details={() => setInfo(menuMessage)}
         />
       )}
       {info && (

@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{types::Json as DbJson, PgConnection};
 use std::collections::{HashMap, HashSet};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 fn validate_key(key: &HistoryImportKey) -> Result<(), ApiError> {
@@ -183,9 +184,17 @@ impl Validated<'_> {
     }
 }
 
-fn fingerprint(author: &ImportedAuthor, at: &str, text: &str, system: bool) -> [u8; 32] {
-    let name = author.user_id.is_none().then(|| author.name.trim());
-    let identity = (author.source, author.user_id, name, at, text, system);
+fn fingerprint(
+    author: &ImportedAuthor,
+    user_id: Option<Uuid>,
+    at: &str,
+    text: &str,
+    system: bool,
+) -> [u8; 32] {
+    let name = user_id
+        .is_none()
+        .then(|| author.name.trim().nfc().collect::<String>());
+    let identity = (author.source, user_id, name, at, text, system);
     Sha256::digest(serde_json::to_vec(&identity).expect("serializable import identity")).into()
 }
 
@@ -229,14 +238,25 @@ async fn skip_existing(
     .bind(times)
     .fetch_all(db)
     .await?;
-    let claimed: HashSet<_> = exact.values().copied().collect();
+    let mut claimed: HashSet<_> = exact.values().copied().collect();
     let mut fingerprints: HashMap<_, Vec<_>> = HashMap::new();
+    let mut original_names: HashMap<_, Vec<_>> = HashMap::new();
     for (id, at, text, system, DbJson(author)) in existing {
         if !claimed.contains(&id) {
+            let at = auth::timestamp(at);
             fingerprints
-                .entry(fingerprint(&author, &auth::timestamp(at), &text, system))
+                .entry(fingerprint(&author, author.user_id, &at, &text, system))
                 .or_default()
                 .push(id);
+            if author
+                .source
+                .is_some_and(|format| format != HistoryFormat::Ctalk)
+            {
+                original_names
+                    .entry(fingerprint(&author, None, &at, &text, system))
+                    .or_default()
+                    .push((id, author.user_id));
+            }
         }
     }
 
@@ -244,12 +264,20 @@ async fn skip_existing(
     for (entry, at, id) in std::mem::take(&mut archive.messages) {
         let source = entry.message_id.filter(|_| archive.format == HistoryFormat::Ctalk);
         let known = source.and_then(|source| exact.get(&source).copied());
+        let author = archive.byline(entry);
         let matched = known.or_else(|| {
             fingerprints
-                .get_mut(&fingerprint(&archive.byline(entry), &at, &entry.text, entry.system))
+                .get_mut(&fingerprint(
+                    &author,
+                    author.user_id,
+                    &at,
+                    &entry.text,
+                    entry.system,
+                ))
                 .and_then(Vec::pop)
         });
         if let Some(existing) = matched {
+            claimed.insert(existing);
             if let Some(source) = source {
                 archive.ids.insert(source, existing);
             }
@@ -257,6 +285,29 @@ async fn skip_existing(
             appended.push((entry, at, id));
         }
     }
+    // Resolve missing mappings after exact matches, without merging two different mapped users.
+    appended.retain(|(entry, at, _)| {
+        let author = archive.byline(entry);
+        let key = fingerprint(&author, None, at, &entry.text, entry.system);
+        let Some(candidates) = original_names.get(&key) else {
+            return true;
+        };
+        let mut available = candidates
+            .iter()
+            .rev()
+            .filter(|(id, user)| !claimed.contains(id) && user.is_some() != author.user_id.is_some());
+        let Some(&(id, user)) = available.next() else {
+            return true;
+        };
+        if available.any(|&(_, other)| other != user) {
+            return true;
+        }
+        claimed.insert(id);
+        if let Some(source) = entry.message_id.filter(|_| archive.format == HistoryFormat::Ctalk) {
+            archive.ids.insert(source, id);
+        }
+        false
+    });
     archive.messages = appended;
     Ok(())
 }
@@ -518,6 +569,13 @@ pub async fn export(
                 .unwrap_or_else(|| account(view.sender_id));
             let text = view
                 .text
+                .filter(|text| !text.trim().is_empty() || view.attachments.is_empty())
+                .or_else(|| {
+                    (!view.attachments.is_empty()).then(|| {
+                        let names: Vec<_> = view.attachments.iter().map(|item| item.name.as_str()).collect();
+                        format!("첨부파일: {}", names.join(", "))
+                    })
+                })
                 .or_else(|| {
                     view.poll.map(|poll| {
                         let options = poll

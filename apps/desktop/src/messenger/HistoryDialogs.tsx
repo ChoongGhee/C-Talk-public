@@ -5,7 +5,7 @@ import { trace } from '../diagnostics'
 import { errorMessage, type Room } from './bridge'
 import type { DirectorySnapshot } from './MemberDirectory'
 import {
-  detectHistory, historyFileLimit, historyFormats, openHistoryFile, parseHistory,
+  detectHistory, historyFileLimit, historyFormats, openHistoryFile, parseHistory, suggestHistoryAuthors,
   type HistoryDocument, type HistoryFormat, type HistoryKey, type HistoryPreview, type HistoryResult, type HistoryTarget,
 } from './historyFiles'
 import './history.css'
@@ -19,8 +19,8 @@ function failure(cause: unknown) {
   return cause instanceof Error ? cause.message : errorMessage(cause)
 }
 
-export function HistoryImport({ rooms, directory, destinationRoomId, close, open }: {
-  rooms: Room[]; directory: DirectorySnapshot | null; destinationRoomId?: string
+export function HistoryImport({ rooms, directory, selfId, destinationRoomId, close, open }: {
+  rooms: Room[]; directory: DirectorySnapshot | null; selfId?: string; destinationRoomId?: string
   close: () => void; open: (id: string) => void
 }) {
   const read = useRef(0)
@@ -38,27 +38,8 @@ export function HistoryImport({ rooms, directory, destinationRoomId, close, open
   const [result, setResult] = useState<HistoryResult>()
   const members = directory?.members
   useEffect(() => () => { read.current += 1 }, [])
-  const initialMap = useMemo(() => {
-    const result: Record<string, string> = Object.create(null)
-    if (!preview || !members) return result
-    const byId = new Set(members.map(({ userId }) => userId))
-    const byEmail = new Map<string, string | null>()
-    const byName = new Map<string, string | null>()
-    for (const member of members) {
-      const key = member.profile.email?.toLowerCase()
-      if (key) byEmail.set(key, byEmail.has(key) ? null : member.userId)
-      byName.set(member.displayName, byName.has(member.displayName) ? null : member.userId)
-    }
-    const counts = new Map<string, number>()
-    for (const { name } of preview.document.authors) counts.set(name, (counts.get(name) ?? 0) + 1)
-    for (const author of preview.document.authors) {
-      const email = preview.hints.get(author.key)
-      const id = author.userId && byId.has(author.userId) ? author.userId
-        : email ? byEmail.get(email) : counts.get(author.name) === 1 ? byName.get(author.name) : null
-      if (id) result[author.key] = id
-    }
-    return result
-  }, [preview, members])
+  const initialMap = useMemo(() => preview && members ? suggestHistoryAuthors(preview, members) : undefined, [preview, members])
+  const mappedUser = (key: string) => Object.hasOwn(mapping, key) ? mapping[key] : initialMap?.get(key)
   const target = useMemo<HistoryTarget | null>(() => {
     if (targetRoom === null) return null
     const name = archiveName.trim()
@@ -131,7 +112,7 @@ export function HistoryImport({ rooms, directory, destinationRoomId, close, open
     const document = {
       ...preview.document,
       authors: preview.document.authors.map(({ key, name, source }) =>
-        ({ key, name, source, userId: (Object.hasOwn(mapping, key) ? mapping[key] : initialMap[key]) || undefined })),
+        ({ key, name, source, userId: mappedUser(key) || undefined })),
     }
     try {
       const request = { key, document }
@@ -145,7 +126,7 @@ export function HistoryImport({ rooms, directory, destinationRoomId, close, open
   }
 
   const authors = preview?.document.authors ?? []
-  const unmapped = authors.filter(({ key }) => !(Object.hasOwn(mapping, key) ? mapping[key] : initialMap[key])).length
+  const unmapped = authors.filter(({ key }) => !mappedUser(key)).length
   const checked = verified === keyId
   const receipt = result ?? (checked ? duplicate : null)
   const period = useMemo(() => {
@@ -184,16 +165,16 @@ export function HistoryImport({ rooms, directory, destinationRoomId, close, open
           </div>
           <details>
             <summary>발신자 매핑</summary>
-            <p>미매핑 발신자는 원본 이름으로 표시됩니다. 발신자 매핑으로 채팅방 참여 권한이 변경되지 않습니다.</p>
+            <p>본인 계정에 연결한 메시지는 오른쪽에, 미매핑 메시지는 원본 이름으로 표시됩니다. 동명이인은 계정을 직접 확인해 선택하세요.</p>
             {authors.slice(authorPage * pageSize, (authorPage + 1) * pageSize).map(({ key, name }) =>
               <label className="history-mapping" key={key}>
                 <span>{name} <small>{key}</small></span>
-                <select value={Object.hasOwn(mapping, key) ? mapping[key] : initialMap[key] ?? ''}
+                <select value={mappedUser(key) ?? ''}
                   aria-label={`발신자 ${name} ${key}`} disabled={pageBusy || !members?.length}
                   onChange={(event) => setMapping({ ...mapping, [key]: event.target.value })}>
                   <option value="">원본 이름 유지</option>
                   {members?.map((member) => <option key={member.userId} value={member.userId}>
-                    {member.displayName} · {member.profile.email ?? member.userId.slice(0, 8)}
+                    {member.displayName}{member.userId === selfId ? ' (나)' : ''} · {member.profile.email ?? member.userId.slice(0, 8)}
                   </option>)}
                 </select>
               </label>)}

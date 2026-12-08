@@ -67,9 +67,12 @@ export function MessageSearch({ roomId, directory, close }: {
     const hadFocus = Boolean(content.current?.contains(document.activeElement))
     const current = beginOperation('jump')
     try {
-      if (await useChat.getState().goToMessage(roomId, id, current,
-        () => Boolean(content.current?.contains(document.activeElement)) ||
-          (hadFocus && document.activeElement === document.body))) dismiss()
+      if (await useChat.getState().goToMessage(roomId, id, {
+        stillActive: current,
+        takeFocus: () => Boolean(content.current?.contains(document.activeElement)) ||
+          (hadFocus && document.activeElement === document.body),
+        searchTerm: searched,
+      })) dismiss()
       else if (current()) setError('메시지 위치를 찾을 수 없습니다.')
     } catch (cause) {
       if (current()) setError(errorMessage(cause))

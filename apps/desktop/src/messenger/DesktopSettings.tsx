@@ -16,6 +16,12 @@ type DesktopPreferences = {
   trayAvailable: boolean
 }
 
+type SettingsChange = { options?: Options; roomNotifications?: boolean }
+
+export function desktopSettings(roomId?: string, change?: SettingsChange) {
+  return invoke<DesktopPreferences>('desktop_settings', { roomId, ...change })
+}
+
 export function DesktopSettings({ roomId }: { roomId?: string }) {
   const [settings, setSettings] = useState<DesktopPreferences | null>(null)
   const [busy, setBusy] = useState(false)
@@ -23,18 +29,18 @@ export function DesktopSettings({ roomId }: { roomId?: string }) {
 
   useEffect(() => {
     let live = true
-    void invoke<DesktopPreferences>('desktop_settings', { roomId }).then((current) => {
+    void desktopSettings(roomId).then((current) => {
       if (live) setSettings(current)
     }).catch((cause) => { if (live) setError(errorMessage(cause)) })
     return () => { live = false }
   }, [roomId])
 
-  async function save(change: { options?: Options; roomNotifications?: boolean }) {
+  async function save(change: SettingsChange) {
     if (!settings || busy) return
     setBusy(true)
     setError('')
     setSettings({ ...settings, ...change })
-    try { setSettings(await invoke<DesktopPreferences>('desktop_settings', { roomId, ...change })) }
+    try { setSettings(await desktopSettings(roomId, change)) }
     catch (cause) {
       setSettings(settings)
       setError(errorMessage(cause))

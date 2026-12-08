@@ -28,6 +28,7 @@ use tauri::{
 use tauri_plugin_notification::NotificationExt;
 use uuid::Uuid;
 
+mod attachments;
 mod connection;
 mod diagnostics;
 mod preferences;
@@ -467,6 +468,15 @@ async fn get_history_page(
     before: Seq,
 ) -> CommandResult<MessagePage> {
     Ok(state.manager()?.load_history(room_id, before).await?)
+}
+
+#[tauri::command]
+async fn has_older_messages(
+    state: State<'_, Desktop>,
+    room_id: Uuid,
+    before: Seq,
+) -> CommandResult<bool> {
+    Ok(state.manager()?.has_older_messages(room_id, before).await?)
 }
 
 #[tauri::command]
@@ -1098,6 +1108,7 @@ fn main() {
                     }
                 });
             }
+            app.manage(attachments::Uploads::default());
             app.manage(Desktop {
                 session,
                 network,
@@ -1160,6 +1171,12 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            attachments::upload_attachment,
+            attachments::attachment_chunk,
+            attachments::cancel_attachment_upload,
+            attachments::discard_attachment,
+            attachments::preview_attachment,
+            attachments::download_attachment,
             diagnostics::diagnostic_record,
             diagnostics::diagnostic_snapshot,
             diagnostics::diagnostic_level,
@@ -1184,6 +1201,7 @@ fn main() {
             get_cached_messages,
             native_room_previews,
             get_history_page,
+            has_older_messages,
             native_command,
             native_tracked_command,
             native_pending,

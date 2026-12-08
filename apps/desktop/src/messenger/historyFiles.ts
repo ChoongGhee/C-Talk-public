@@ -1,3 +1,5 @@
+import type { DirectoryMember } from './MemberDirectory'
+
 export const historyFormats = {
   dooray_md: 'Dooray Markdown',
   dooray_html: 'Dooray HTML',
@@ -22,6 +24,36 @@ export type HistoryResult = { roomId: string; importedCount: number; duplicate: 
 export type HistoryPreview = {
   document: HistoryDocument; skipped: number; attachments: number; fileSha256: string
   hints: Map<string, string>
+}
+
+const unknownAuthor = '작성자 미확인'
+const nameKey = (name: string) => name.trim().normalize('NFC')
+
+export function suggestHistoryAuthors(preview: HistoryPreview, members: readonly DirectoryMember[]) {
+  const byId = new Set<string>()
+  const byEmail = new Map<string, string | null>()
+  const byName = new Map<string, string | null>()
+  for (const { userId, displayName, profile } of members) {
+    byId.add(userId)
+    const email = profile.email?.toLowerCase()
+    if (email) byEmail.set(email, byEmail.has(email) ? null : userId)
+    const name = nameKey(displayName)
+    byName.set(name, byName.has(name) ? null : userId)
+  }
+  const counts = new Map<string, number>()
+  for (const author of preview.document.authors) {
+    const name = nameKey(author.name)
+    counts.set(name, (counts.get(name) ?? 0) + 1)
+  }
+  const result = new Map<string, string>()
+  for (const author of preview.document.authors) {
+    const email = preview.hints.get(author.key)
+    const name = nameKey(author.name)
+    const id = author.userId && byId.has(author.userId) ? author.userId
+      : email ? byEmail.get(email) : name && name !== unknownAuthor && counts.get(name) === 1 ? byName.get(name) : null
+    if (id) result.set(author.key, id)
+  }
+  return result
 }
 
 export const historyFileLimit = 16 * 1024 * 1024
@@ -205,7 +237,7 @@ export function parseHistory(source: Source, format: HistoryFormat): HistoryPrev
   const byIdentity = new Map<string, string>()
   const add: Add = (name, createdAt, text, system, hint) => {
     if (!createdAt || !text.trim()) { skipped += 1; return }
-    name = name.trim() || '작성자 미확인'
+    name = name.trim() || unknownAuthor
     const identity = hint?.toLowerCase() || name
     let authorKey = byIdentity.get(identity)
     if (!authorKey) {

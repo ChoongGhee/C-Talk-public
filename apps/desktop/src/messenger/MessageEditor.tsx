@@ -33,7 +33,7 @@ export function MessageEditor({ message, draft, update }: {
   update: (change: (current: EditDraft) => EditDraft | null) => void
 }) {
   const field = useRef<HTMLTextAreaElement>(null)
-  const online = useChat((state) => state.online && state.user?.id === message.senderId
+  const online = useChat((state) => state.online && !message.imported && state.user?.id === message.senderId
     && state.rooms.find((room) => room.id === message.roomId)?.archived === false)
   const oversized = new TextEncoder().encode(draft.text).length > 4096
   const canSave = online && !message.deleted && !draft.saving && !oversized && Boolean(draft.text.trim())

@@ -323,7 +323,9 @@ async fn postgres_history_import_appends_only_new_records(pool: PgPool) {
     let same = entry("반복");
     assert_eq!(add(body('1', "hiworks_txt", vec![same.clone(), same.clone()])).await.imported_count, 2);
     let incremental = vec![same.clone(), same.clone(), same, entry("새 이력")];
-    assert_eq!(add(body('2', "hiworks_txt", incremental.clone())).await.imported_count, 2);
+    let mut mapped = body('2', "hiworks_txt", incremental.clone());
+    mapped["document"]["authors"][0]["userId"] = json!(importer.user.user_id);
+    assert_eq!(add(mapped).await.imported_count, 2);
     assert_eq!(add(body('3', "hiworks_txt", incremental)).await.imported_count, 0);
 
     let source = Uuid::new_v4();
@@ -345,10 +347,15 @@ async fn postgres_history_import_appends_only_new_records(pool: PgPool) {
     assert_eq!(messages[0].text.as_deref(), Some("실시간 메시지"));
     assert_eq!(messages[1..4].iter().filter(|entry| entry.text.as_deref() == Some("반복")).count(), 3);
     assert_eq!(messages[4].text.as_deref(), Some("새 이력"));
+    assert_eq!(messages[1].imported_byline.as_ref().unwrap().user_id, None);
+    assert_eq!(messages[4].imported_byline.as_ref().unwrap().user_id, Some(importer.user.user_id));
     assert_eq!(messages[5].reply_to_message_id, Some(live_id));
     assert_ne!(messages[5].message_id, source);
     assert_eq!(messages[6].reply_to_message_id, Some(messages[5].message_id));
     assert!(messages.iter().enumerate().all(|(index, message)| message.message_seq == Seq(index as i64 + 1)));
+    let mut different = body('6', "hiworks_txt", vec![entry("새 이력")]);
+    different["document"]["authors"][0]["userId"] = json!(peer.user.user_id);
+    assert_eq!(add(different).await.imported_count, 1);
     let private = json!({
         "key":{"target":{"kind":"archive","name":"원본과 같은 이름"},"fileSha256":"a".repeat(64)},
         "document":{"schemaVersion":1,"roomName":"원본과 같은 이름","format":"hiworks_txt",

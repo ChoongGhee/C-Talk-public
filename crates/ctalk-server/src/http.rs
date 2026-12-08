@@ -1,5 +1,5 @@
 use crate::{
-    admin, auth, directory, history, history_archive, messaging, rooms, search, socket,
+    admin, attachments, auth, directory, history, history_archive, messaging, rooms, search, socket,
     synchronization,
 };
 use axum::{
@@ -153,6 +153,10 @@ pub fn router(state: auth::State) -> Router {
             get(history::context),
         )
         .route("/api/v1/rooms/{room_id}/messages/search", get(search::find))
+        .route(
+            "/api/v1/rooms/{room_id}/attachments/{attachment_id}",
+            put(attachments::upload).get(attachments::download).delete(attachments::discard),
+        )
         .route(
             "/api/v1/rooms/{room_id}/history/export",
             get(history_archive::export),

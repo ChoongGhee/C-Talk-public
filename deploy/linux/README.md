@@ -132,6 +132,8 @@ DATABASE_URL=postgres://ctalk@db.example.test:5432/ctalk?sslmode=verify-full&ssl
 - 서버 인증서와 중간 인증서 체인을 `CTALK_TLS_CERT` 위치에, 서버 키를 `CTALK_TLS_KEY` 위치에 둔다. 두 파일을 `root:ctalk`, 권한 `0640`으로 설치한다. 인증서 SAN에는 클라이언트가 접속하는 IP 또는 DNS 이름이 있어야 한다.
 - Windows 설치 마법사의 **서버 연결 설정**에서 IP와 포트를 입력하고 지문을 확인한다. 기존 수동 CA 설정은 계속 사용할 수 있다. 서버 업데이트 시 기존 포트와 인증서는 유지되며 `renew-cert`로 서버 인증서를 교체한 뒤에는 Windows 설치 마법사에서 새 지문을 승인한다.
 
+채팅 첨부를 활성화할 때는 [첨부파일 저장소 설정](attachments.md)에 따라 서버에서 공유 경로를 준비하고 `CTALK_ATTACHMENT_DIR`를 지정한다.
+
 ## 시작, 상태 확인 및 업데이트
 
 PostgreSQL이 준비되면 초기 관리자를 만든다. CLI와 서버 시작 시 미적용 SQLx 마이그레이션이 순서대로 실행된다. 이후 일반 사용자는 CLI에서 `USER` 역할로 추가한다.

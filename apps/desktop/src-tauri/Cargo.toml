@@ -18,6 +18,8 @@ tauri = { version = "2", features = ["tray-icon"] }
 messenger-core.workspace = true
 ctalk-client.workspace = true
 ctalk-protocol.workspace = true
+futures-util = "0.3"
+tokio = { workspace = true, features = ["fs", "io-util"] }
 serde_json.workspace = true
 tempfile = "3"
 serde.workspace = true
@@ -29,6 +31,5 @@ tauri-plugin-notification = "2"
 tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["rustls-tls", "system-proxy"] }
 tauri-plugin-single-instance = "2.5.5"
 tauri-winrt-notification = "0.8"
-tokio = { version = "1", features = ["sync", "time"] }
 winreg = "0.56"
 windows-sys = { version = "0.61", features = ["Win32_System_Power", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

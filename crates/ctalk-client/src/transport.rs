@@ -124,6 +124,60 @@ pub struct ServerApiClient {
 }
 
 impl ServerApiClient {
+    pub(crate) async fn upload_attachment(
+        &self, token: &str, room: Uuid, file: &ctalk_protocol::AttachmentView,
+        stream: impl futures_util::Stream<Item = Result<Vec<u8>, std::io::Error>> + Send + 'static,
+    ) -> Result<ctalk_protocol::AttachmentView, ClientError> {
+        let path = ctalk_protocol::attachment_path(room, file.attachment_id);
+        let mut url = self.url(&path);
+        url.query_pairs_mut().append_pair("name", &file.name)
+            .append_pair("sizeBytes", &String::from(file.size_bytes));
+        let request = self.http.put(url).bearer_auth(token)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .header(header::CONTENT_LENGTH, file.size_bytes.0.to_string())
+            .timeout(Duration::from_secs(3600))
+            .body(reqwest::Body::wrap_stream(stream));
+        let saved: ctalk_protocol::AttachmentView = json(request).await?;
+        if saved.attachment_id != file.attachment_id || saved.name != file.name || saved.size_bytes != file.size_bytes {
+            return Err(ClientError::Protocol);
+        }
+        Ok(saved)
+    }
+
+    pub(crate) async fn fetch_attachment(
+        &self, token: &str, room: Uuid, file: &ctalk_protocol::AttachmentView,
+        output: &mut (impl tokio::io::AsyncWrite + Unpin + Send), mut progress: impl FnMut(u64) + Send,
+    ) -> Result<(), ClientError> {
+        use tokio::io::AsyncWriteExt;
+        let path = ctalk_protocol::attachment_path(room, file.attachment_id);
+        let request = self.http.get(self.url(&path)).bearer_auth(token).timeout(Duration::from_secs(3600));
+        let mut response = response(request).await?.response;
+        let size = u64::try_from(file.size_bytes.0).map_err(|_| ClientError::Protocol)?;
+        if response.content_length() != Some(size) {
+            return Err(ClientError::Protocol);
+        }
+        let mut received = 0;
+        let mut reported = 0;
+        while let Some(chunk) = tokio::time::timeout(Duration::from_secs(30), response.chunk()).await
+            .map_err(|_| ClientError::Network)?.map_err(|_| ClientError::Network)? {
+            received += chunk.len() as u64;
+            if received > size { return Err(ClientError::Protocol); }
+            output.write_all(&chunk).await.map_err(|_| ClientError::Storage)?;
+            if received == size || received - reported >= 256 * 1024 {
+                reported = received;
+                progress(received);
+            }
+        }
+        if received != size { return Err(ClientError::Network); }
+        output.flush().await.map_err(|_| ClientError::Storage)
+    }
+
+    pub(crate) async fn discard_attachment(&self, token: &str, room: Uuid, id: Uuid) -> Result<(), ClientError> {
+        let path = ctalk_protocol::attachment_path(room, id);
+        response(self.http.delete(self.url(&path)).bearer_auth(token)).await?;
+        Ok(())
+    }
+
     pub(crate) async fn admin(
         &self,
         token: &str,
@@ -381,9 +435,23 @@ impl ServerApiClient {
         room: Uuid,
         before: Seq,
     ) -> Result<MessagePage, ClientError> {
+        self.history_page(token, room, before, None).await
+    }
+
+    pub(crate) async fn history_page(
+        &self,
+        token: &str,
+        room: Uuid,
+        before: Seq,
+        limit: Option<usize>,
+    ) -> Result<MessagePage, ClientError> {
         let mut url = self.url(&format!("/api/v1/rooms/{room}/messages"));
         url.query_pairs_mut()
             .append_pair("beforeMessageSeq", &String::from(before));
+        if let Some(limit) = limit {
+            url.query_pairs_mut()
+                .append_pair("limit", &limit.to_string());
+        }
         json(self.http.get(url).bearer_auth(token)).await
     }
 

@@ -1,5 +1,6 @@
-import { memo, useMemo, useState, type RefObject } from 'react'
-import { ChevronDown, ChevronRight, Info } from 'lucide-react'
+import { memo, useMemo, useState, type KeyboardEvent, type MouseEvent, type RefObject } from 'react'
+import { ChevronDown, ChevronRight, Info, MessageCircle } from 'lucide-react'
+import { ContextMenu, MenuItem, useContextMenu } from '../ContextMenu'
 import { IconButton, Modal, SearchField } from '../ui'
 import { Avatar, Presence } from './Avatar'
 import './MemberDirectory.css'
@@ -48,6 +49,7 @@ export const MemberDirectory = memo(function MemberDirectory({
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
   const [profileId, setProfileId] = useState<string | null>(null)
+  const menu = useContextMenu<string>()
   const tree = useMemo(() => {
     const organizations = new Map(directory?.organizations.map((org) => [org.organizationId, org]))
     const children = new Map<string | null, Organization[]>()
@@ -84,10 +86,17 @@ export const MemberDirectory = memo(function MemberDirectory({
     [displayName, profile.jobGrade, profile.position].some((value) =>
       value?.toLocaleLowerCase('ko').includes(term))) ?? [] : []
   const profile = directory?.members.find((member) => member.userId === profileId)
+  const menuMember = directory?.members.find((member) => member.userId === menu.target?.value)
+  function openMemberMenu(event: MouseEvent<HTMLLIElement> | KeyboardEvent<HTMLLIElement>, id: string) {
+    const button = event.target instanceof Element ? event.target.closest('button') : null
+    menu.open(event, id, button ?? event.currentTarget.querySelector<HTMLElement>('.directory-person-name') ?? event.currentTarget)
+  }
   const orgName = (member: DirectoryMember) =>
     tree.organizations.get(member.profile.organizationId ?? '')?.name
   const memberRow = (member: DirectoryMember, showOrganization = false) => (
-    <li key={member.userId} className={'directory-person' + (selectedUserId === member.userId ? ' current' : '')}>
+    <li key={member.userId} className={'directory-person' + (selectedUserId === member.userId ? ' current' : '')}
+      onContextMenu={(event) => openMemberMenu(event, member.userId)}
+      onKeyDown={(event) => openMemberMenu(event, member.userId)}>
       <button
         type="button"
         className="directory-person-name"
@@ -147,6 +156,15 @@ export const MemberDirectory = memo(function MemberDirectory({
           </ul>
         )}
       </div>
+      {menu.target && menuMember && <ContextMenu key={menu.target.version} anchor={menu.target.anchor}
+        label="멤버 메뉴" close={menu.close}>
+        {(dismiss) => <>
+          <MenuItem onClick={() => { dismiss(); setProfileId(menuMember.userId) }}><Info size={15} />프로필 보기</MenuItem>
+          <MenuItem onClick={() => { dismiss(true); onSelect(menuMember) }}><MessageCircle size={15} />
+            {menuMember.userId === selfId ? '나와 대화하기' : '1:1 대화 시작'}
+          </MenuItem>
+        </>}
+      </ContextMenu>}
       {profile && <Modal title={profile.displayName} close={() => setProfileId(null)}>
         <div className="person"><Avatar member={{ id: profile.userId, name: profile.displayName }} presence />
           <b>{profile.displayName}</b>

@@ -1,4 +1,5 @@
 mod admin;
+mod attachments;
 mod auth;
 mod diagnostics;
 mod directory;
@@ -226,8 +227,11 @@ async fn main() -> Result<(), MainError> {
                 Err(env::VarError::NotPresent) => auth::DEFAULT_SESSION_MAX_SECONDS,
                 Err(_) => return Err("Invalid CTALK_SESSION_MAX_SECONDS".into()),
             };
-            let state =
+            let mut state =
                 auth::State::new(pool, policy)?.with_session_lifetime(session_max_seconds)?;
+            if let Some(path) = env::var_os("CTALK_ATTACHMENT_DIR") {
+                state.attachments = Some(attachments::Storage::open(path.into())?);
+            }
             let listener = std::net::TcpListener::bind(addr).map_err(|error| {
                 tracing::error!(event = "listen_failed", run_id = %diagnostics::run_id(), address = %addr, reason = ?error.kind(), "Server bind failed");
                 error

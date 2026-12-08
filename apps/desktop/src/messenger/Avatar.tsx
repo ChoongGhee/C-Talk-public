@@ -23,9 +23,10 @@ export function Presence({ userId, label = false }: { userId: string; label?: bo
     : <span className="presence-dot" data-presence={status} title={description} role="img" aria-label={description} />
 }
 
-export function Avatar({ member, presence = false }: { member: Member; presence?: boolean }) {
-  const image = useContext(AvatarPhotos).get(member.id)
-  const face = presence ? 'avatar-face' : 'avatar'
+export function Avatar({ member, presence = false }: { member?: Member; presence?: boolean }) {
+  const photos = useContext(AvatarPhotos)
+  const image = member ? photos.get(member.id) : undefined
+  const face = presence && member ? 'avatar-face' : 'avatar'
   const portrait = image ? (
     <img className={face} src={avatarJpegPrefix + image} alt="" />
   ) : (
@@ -33,7 +34,7 @@ export function Avatar({ member, presence = false }: { member: Member; presence?
       <UserRound />
     </span>
   )
-  return presence ? <span className="avatar avatar-with-presence">
+  return presence && member ? <span className="avatar avatar-with-presence">
     {portrait}
     <Presence userId={member.id} />
   </span> : portrait

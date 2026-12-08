@@ -12,6 +12,7 @@ import {
 } from './bridge'
 import { nativeChat, trackedCommand, type TrackedCommand } from './nativeChat'
 import type { DirectoryMember } from './MemberDirectory'
+import { attachmentLimit, discardAttachment, maxAttachmentSize, uploadAttachment, type DraftAttachment } from './attachmentTransfer'
 
 const priority = { pending: 0, unknown: 1, failed: 2, sent: 3 }
 function merge(current: Message[], incoming: Message[]) {
@@ -39,6 +40,8 @@ export type PeerSelection = { member: DirectoryMember } & (
   | { phase: 'error'; error: string; retryOnConnect?: boolean }
 )
 type DirectDraft = { text: string; attempt?: TrackedCommand; sending?: boolean; error?: string }
+type AttachmentDraft = { files: DraftAttachment[]; roomId?: string; sending?: boolean; attempt?: TrackedCommand; error?: string }
+type MessageJump = { stillActive?: () => boolean; takeFocus?: () => boolean; searchTerm?: string }
 
 type Store = {
   user: Member | null
@@ -62,17 +65,21 @@ type Store = {
   error: string
   drafts: Record<string, string>
   directDrafts: Record<string, DirectDraft>
+  attachmentDrafts: Record<string, AttachmentDraft | undefined>
   draftMentions: Record<string, Mention[]>
   notice: Notice | null
   replies: Record<string, Message | undefined>
   historical: boolean
-  highlight: { id: string; focus?: boolean } | null
+  highlight: { id: string; focus?: boolean; searchTerm?: string } | null
   changes: Record<string, number>
   initialize: () => Promise<void>
   select: (id: string, peer?: Extract<PeerSelection, { phase: 'room' }> | null, reload?: boolean) => Promise<void>
   selectPeer: (member: DirectoryMember, cachedRoomId?: string) => Promise<void>
   draftDirect: (peerId: string, text: string) => void
   sendDirect: (peerId: string) => Promise<void>
+  addAttachments: (key: string, files: File[]) => void
+  removeAttachment: (key: string, id: string) => void
+  sendAttachments: (key: string, roomId: string, text: string) => Promise<void>
   loadOlder: () => Promise<void>
   loadNewer: () => Promise<void>
   network: (snapshot: NetworkUpdate['snapshot']) => void
@@ -81,7 +88,7 @@ type Store = {
   update: (update: Update) => void
   draft: (roomId: string, text: string, selected?: Mention) => void
   reply: (roomId: string, target?: Message) => void
-  goToMessage: (roomId: string, id: string, stillActive?: () => boolean, takeFocus?: () => boolean) => Promise<boolean>
+  goToMessage: (roomId: string, id: string, options?: MessageJump) => Promise<boolean>
   send: (roomId: string, text: string) => Promise<void>
   createRelayPoll: (
     roomId: string,
@@ -140,6 +147,33 @@ function resetTimeline() {
   }
 }
 
+function oldestMessageSeq(rows: Message[]) {
+  return rows.find(({ delivery }) => delivery === 'sent')?.position.toString() ?? null
+}
+
+function mergePage(state: Store, incoming: Message[]) {
+  const rows = merge(state.rows, incoming)
+  const first = state.rows[0]
+  const prepended = first && rows !== state.rows ? rows.findIndex(({ id }) => id === first.id) : 0
+  return { rows, firstIndex: state.firstIndex - Math.max(0, prepended) }
+}
+
+async function confirmOlder() {
+  const { native, roomId, generation, online, rows, loading, loadingOlder, before } = useChat.getState()
+  if (!native || !roomId || loading || loadingOlder) return
+  const boundary = oldestMessageSeq(rows)
+  if (before !== null) useChat.setState({ before: null })
+  if (boundary === null || boundary === '1') return
+  try {
+    const exists = await nativeChat.hasOlder(roomId, boundary)
+    useChat.setState((current) => current.generation === generation && current.online === online
+      && !current.loadingOlder && oldestMessageSeq(current.rows) === boundary
+      ? { before: exists ? boundary : null } : current)
+  } catch {
+    // Keep the cursor hidden until a new room window or connection can confirm it.
+  }
+}
+
 function showPeerRoom(member: DirectoryMember, roomId: string, created: boolean) {
   const state = useChat.getState()
   if (state.rooms.some((room) => room.id === roomId)) {
@@ -150,6 +184,10 @@ function showPeerRoom(member: DirectoryMember, roomId: string, created: boolean)
 
 function setDirectDraft(peerId: string, draft: DirectDraft) {
   useChat.setState((state) => ({ directDrafts: { ...state.directDrafts, [peerId]: draft } }))
+}
+
+function setAttachments(key: string, draft: AttachmentDraft | undefined) {
+  useChat.setState(({ attachmentDrafts }) => ({ attachmentDrafts: { ...attachmentDrafts, [key]: draft } }))
 }
 
 export const useChat = create<Store>((set, get) => ({
@@ -174,6 +212,7 @@ export const useChat = create<Store>((set, get) => ({
   error: '',
   drafts: {},
   directDrafts: {},
+  attachmentDrafts: {},
   draftMentions: {},
   notice: null,
   replies: {},
@@ -246,7 +285,7 @@ export const useChat = create<Store>((set, get) => ({
     if (reset) {
       readThrough = null
       set({ ...settings, ...resetTimeline(), roomId: '', peer: null, generation: previous.generation + 1,
-        ...(accountChanged ? { drafts: {}, directDrafts: {}, draftMentions: {}, replies: {} } : {}) })
+        ...(accountChanged ? { drafts: {}, directDrafts: {}, attachmentDrafts: {}, draftMentions: {}, replies: {} } : {}) })
     } else {
       set(settings)
       if (previous.roomId && !previous.rooms.length) {
@@ -255,6 +294,7 @@ export const useChat = create<Store>((set, get) => ({
         return
       }
       if (revision !== previous.revision) void get().refresh()
+      if (online !== previous.online) void confirmOlder()
     }
     const { peer, roomId } = get()
     if (peer?.phase === 'syncing' && rooms.some((room) => room.id === peer.roomId))
@@ -271,6 +311,17 @@ export const useChat = create<Store>((set, get) => ({
       const page = await messenger.messages(roomId)
       if (get().generation !== generation || get().revision !== revision) return
       const previous = get()
+      const latestStart = oldestMessageSeq(page.items)
+      if (!historical && latestStart !== null && oldestMessageSeq(previous.rows) !== null) {
+        const boundary = BigInt(latestStart) - 1n
+        if (!previous.rows.some(({ position, delivery }) => delivery === 'sent' && BigInt(position) >= boundary)) {
+          // A large import can advance the recent window past every displayed row.
+          set({ rows: page.items, before: null, after: null, firstIndex: 1000000,
+            highlight: null, loadingOlder: false, generation: generation + 1, members })
+          void confirmOlder()
+          return
+        }
+      }
       const incoming = historical ? page.items.filter((message) => previous.rows.some((row) => row.id === message.id)) : page.items
       let changes = previous.changes
       for (const row of incoming) {
@@ -285,11 +336,12 @@ export const useChat = create<Store>((set, get) => ({
         const old = previous.members[index]
         return old.id === member.id && old.name === member.name && old.roomRole === member.roomRole
       }) ? previous.members : members
-      const rows = merge(previous.rows, incoming)
+      const window = mergePage(previous, incoming)
       const failed = nativeChat.failures(roomId).at(-1)
       const error = failed ? '서버에서 요청을 거부했습니다. ' + (failed.receipt?.error?.code ?? '') : previous.error
-      if (rows !== previous.rows || roster !== previous.members || changes !== previous.changes || error !== previous.error) {
-        set({ members: roster, rows, changes, error })
+      if (window.rows !== previous.rows || roster !== previous.members || changes !== previous.changes || error !== previous.error) {
+        set({ members: roster, ...window, changes, error })
+        if (oldestMessageSeq(window.rows) !== oldestMessageSeq(previous.rows)) void confirmOlder()
       }
     } catch (error) {
       if (get().generation === generation && get().revision === revision)
@@ -360,6 +412,7 @@ export const useChat = create<Store>((set, get) => ({
         before: page.before,
         loading: false,
       }))
+      void confirmOlder()
     } catch (error) {
       if (get().generation === request)
         set({ loading: false, error: errorMessage(error) })
@@ -439,22 +492,119 @@ export const useChat = create<Store>((set, get) => ({
       if (current()) setDirectDraft(peerId, { text: draft.text, attempt: command, error: errorMessage(cause) })
     }
   },
+  addAttachments(key, incoming) {
+    if (!get().native || !key || !incoming.length) return
+    const previous = get().attachmentDrafts[key] ?? { files: [] }
+    if (previous.sending || previous.attempt) return
+    let error = ''
+    const files = [...previous.files]
+    for (const file of incoming) {
+      const name = file.name.trim() || 'clipboard.png'
+      if (file.size > maxAttachmentSize || new TextEncoder().encode(name).length > 255) {
+        error = '첨부는 파일당 1 GiB 미만이며 이름은 255바이트 이하여야 합니다.'
+        continue
+      }
+      if (files.length >= attachmentLimit) { error = '메시지에 파일을 최대 10개 첨부할 수 있습니다.'; break }
+      files.push({ id: crypto.randomUUID(), file, name, progress: 0 })
+    }
+    setAttachments(key, { ...previous, files, error })
+  },
+  removeAttachment(key, id) {
+    const draft = get().attachmentDrafts[key]
+    if (!draft || draft.sending || draft.attempt) return
+    const files = draft.files.filter((file) => file.id !== id)
+    setAttachments(key, files.length ? { ...draft, files, error: undefined } : undefined)
+    if (draft.roomId) void discardAttachment(draft.roomId, id).catch(() => {})
+  },
+  async sendAttachments(key, roomId, text) {
+    const state = get()
+    const initial = state.attachmentDrafts[key]
+    const accountId = state.user?.id
+    const peer = !roomId && state.peer?.phase === 'new' ? state.peer.member : undefined
+    if (!state.native || !state.online || !accountId || !initial?.files.length || initial.sending
+      || (!roomId && !peer)) return
+
+    const reply = state.replies[roomId]
+    const mentions = wireMentions(text, state.draftMentions[roomId] ?? noMentions)
+    let draft: AttachmentDraft = { ...initial, sending: true, error: undefined }
+    setAttachments(key, draft)
+    const current = () => get().user?.id === accountId && get().attachmentDrafts[key]?.files[0]?.id === initial.files[0].id
+    const update = (change: Partial<AttachmentDraft>) => {
+      draft = { ...draft, ...change }
+      if (current()) setAttachments(key, draft)
+    }
+    const updateFile = (id: string, change: Partial<DraftAttachment>) => {
+      if (current()) update({ files: draft.files.map((file) => file.id === id ? { ...file, ...change } : file) })
+    }
+    try {
+      let target = draft.roomId ?? roomId
+      if (!target && peer) {
+        const created = await nativeChat.track(trackedCommand(null, 'room.create', {
+          kind: 'direct', memberIds: [peer.userId],
+        }), false)
+        if (created?.outcome !== 'committed' || !created.roomId) throw { message: '첨부를 보낼 대화방을 확인할 수 없습니다.' }
+        target = created.roomId
+      }
+      if (!current()) return
+      update({ roomId: target })
+      if (!draft.attempt) {
+        for (const file of draft.files) {
+          if (file.uploaded) continue
+          updateFile(file.id, { progress: 0 })
+          const uploaded = await uploadAttachment(target, file, (progress) => updateFile(file.id, { progress }), current)
+          if (!current()) return
+          updateFile(file.id, { uploaded, progress: file.file.size })
+        }
+      }
+      const command = draft.attempt ?? trackedCommand(target, 'message.create', {
+        messageId: crypto.randomUUID(), text, replyToMessageId: reply?.id ?? null, mentions,
+        attachmentIds: draft.files.map(({ id }) => id),
+      })
+      const retry = Boolean(draft.attempt)
+      update({ attempt: command })
+      const receipt = await nativeChat.track(command, retry)
+      if (!current()) return
+      if (receipt?.outcome === 'rejected') {
+        update({ attempt: undefined, sending: false, error: '파일 메시지가 거부되었습니다. ' + (receipt.error?.code ?? '') })
+        return
+      }
+      if (receipt?.outcome !== 'committed') {
+        update({ sending: false, error: '전송 결과를 확인하지 못했습니다. 다시 시도하면 같은 요청을 확인합니다.' })
+        return
+      }
+
+      setAttachments(key, undefined)
+      const selected = get()
+      if (roomId && selected.drafts[roomId] === text) selected.draft(roomId, '')
+      if (reply && selected.replies[roomId] === reply) selected.reply(roomId)
+      if (peer && selected.directDrafts[peer.userId]?.text === text) setDirectDraft(peer.userId, { text: '' })
+      if (peer && selected.peer?.member.userId === peer.userId && !selected.roomId)
+        await showPeerRoom(peer, target, true)
+      else if (selected.roomId === target && selected.historical)
+        void selected.select(target, selected.peer?.phase === 'room' ? selected.peer : null)
+    } catch (cause) {
+      update({ sending: false, error: errorMessage(cause) })
+    }
+  },
   async loadOlder() {
-    const { roomId, generation, before, loadingOlder } = get()
+    const { roomId, generation, before, loadingOlder, native, online } = get()
     if (before === null || loadingOlder) return
     set({ loadingOlder: true, error: '' })
     try {
       const page = await messenger.messages(roomId, before)
       if (get().generation !== generation) return
-      set((state) => ({
-        rows: merge(state.rows, page.items),
-        before: page.before,
-        loadingOlder: false,
-        firstIndex: state.firstIndex - page.items.length,
-      }))
+      const current = get()
+      const window = mergePage(current, page.items)
+      const pageStart = String(page.items[0]?.position ?? before)
+      const verify = native && (!online || online !== current.online || oldestMessageSeq(window.rows) !== pageStart)
+      set({ ...window, before: verify ? null : page.before, loadingOlder: false })
+      if (verify) void confirmOlder()
     } catch (error) {
-      if (get().generation === generation)
+      const current = get()
+      if (current.generation === generation) {
         set({ loadingOlder: false, error: errorMessage(error) })
+        if (native && (online !== current.online || oldestMessageSeq(current.rows) !== String(before))) void confirmOlder()
+      }
     }
   },
   async loadNewer() {
@@ -530,11 +680,11 @@ export const useChat = create<Store>((set, get) => ({
   reply(roomId, target) {
     set((state) => ({ replies: { ...state.replies, [roomId]: target } }))
   },
-  async goToMessage(roomId, id, stillActive = () => true, takeFocus) {
+  async goToMessage(roomId, id, { stillActive = () => true, takeFocus, searchTerm } = {}) {
     if (get().roomId !== roomId || !stillActive()) return false
     const { generation, rows } = get()
     if (rows.some((row) => row.id === id)) {
-      set({ highlight: { id, focus: takeFocus?.() } })
+      set({ highlight: { id, focus: takeFocus?.(), searchTerm } })
       return true
     }
     const target = get().native ? null : await messenger.message(roomId, id)
@@ -555,7 +705,7 @@ export const useChat = create<Store>((set, get) => ({
       loadingOlder: false,
       loading: false,
       historical: true,
-      highlight: { id, focus: takeFocus?.() },
+      highlight: { id, focus: takeFocus?.(), searchTerm },
     })
     return true
   },

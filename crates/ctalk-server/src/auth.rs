@@ -28,6 +28,7 @@ pub enum DuplicateLogin {
 #[derive(Clone)]
 pub struct State {
     pub pool: PgPool,
+    pub attachments: Option<Arc<crate::attachments::Storage>>,
     pub connections: Arc<crate::socket::Registry>,
     pub monitor: Arc<crate::monitoring::Monitor>,
     policy: DuplicateLogin,
@@ -40,6 +41,7 @@ impl State {
     pub fn new(pool: PgPool, policy: DuplicateLogin) -> Result<Self, ApiError> {
         Ok(Self {
             pool,
+            attachments: None,
             connections: Arc::default(),
             monitor: Arc::default(),
             policy,

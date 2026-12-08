@@ -80,7 +80,8 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
   const activeTool = room && roomTool?.roomId === room.id && (roomTool.kind !== 'invite' || canManageRoom)
     ? roomTool.kind : null
   const [renaming, setRenaming] = useState<{ roomId: string; trigger: HTMLButtonElement } | null>(null)
-  const [leaving, setLeaving] = useState<{ roomId: string; trigger: HTMLButtonElement } | null>(null)
+  const [leaving, setLeaving] = useState<{ roomId: string; trigger: HTMLElement } | null>(null)
+  const leavingRoom = native && leaving ? rooms.find((item) => item.id === leaving.roomId && item.kind === 'group') : undefined
   const roomAttempts = useRef(new Map<string, TrackedCommand>())
   const toolElement = useRef<HTMLElement>(null)
   const toolTrigger = useRef<HTMLElement | null>(null)
@@ -145,6 +146,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
       toolElement.current?.querySelector('input')?.focus({ preventScroll: true })
       return
     }
+    if (kind === 'search' && useChat.getState().highlight?.searchTerm) useChat.setState({ highlight: null })
     toolTrigger.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
     setRoomTool({ roomId: room.id, kind })
   }
@@ -155,13 +157,18 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
       && document.activeElement?.closest('.room-name-editor')) renaming.trigger.focus({ preventScroll: true })
   }
   function closeLeave() {
-    if (leaving?.roomId !== roomId) return
+    if (!leaving) return
     const { trigger } = leaving
     setLeaving(null)
     requestAnimationFrame(() => {
-      if (useChat.getState().roomId === roomId && trigger.isConnected) trigger.focus({ preventScroll: true })
+      if (trigger.isConnected) trigger.focus({ preventScroll: true })
     })
   }
+  const leaveRoom = useCallback((id: string, trigger: HTMLElement) => {
+    const state = useChat.getState()
+    if (state.native && state.online && state.rooms.some((item) => item.id === id && item.kind === 'group'))
+      setLeaving({ roomId: id, trigger })
+  }, [])
   const selectMember = useCallback((member: DirectoryMember) => {
     trace('room_selected')
     setSettingsOpen(false)
@@ -278,7 +285,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
         </div>}
         <div id="sidebar-rooms" className="sidebar-tabpanel" role={native ? 'tabpanel' : undefined}
           aria-labelledby={native ? 'sidebar-tab-rooms' : undefined} hidden={tab !== 'rooms'}>
-          <RoomList previews={previews} select={selectRoom} createGroup={native ? createGroup : undefined}
+          <RoomList previews={previews} select={selectRoom} leave={leaveRoom} createGroup={native ? createGroup : undefined}
             importHistory={canImport ? () => openHistoryImport() : undefined}
             searchRef={roomSearch} hasPeer={hasPeer} />
         </div>
@@ -394,7 +401,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
             </div>}
             {group && <IconButton className="icon room-leave" label="대화방 나가기" disabled={!online}
               aria-haspopup="dialog"
-              onClick={(event) => setLeaving({ roomId: group.id, trigger: event.currentTarget })}><LogOut size={17} /></IconButton>}
+              onClick={(event) => leaveRoom(group.id, event.currentTarget)}><LogOut size={17} /></IconButton>}
           </header>
         )}
         {error && (
@@ -453,11 +460,11 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
       </section>
       {settingsOpen && <SettingsView user={user} native={native} roomId={room?.id} close={returnToChat}
         importHistory={canImport ? () => openHistoryImport() : undefined} online={online} />}
-      {group && leaving?.roomId === group.id && <RoomLeave key={group.id} room={group}
+      {leavingRoom && <RoomLeave key={leavingRoom.id} room={leavingRoom}
         attempts={roomAttempts.current} close={closeLeave} />}
       {native && panel === 'create' && <RoomCreate directory={directory} peer={groupPeer}
         open={setPendingRoom} close={() => setPanel(null)} />}
-      {canImport && panel === 'import' && <HistoryImport rooms={rooms} directory={directory} destinationRoomId={importRoomId} close={() => setPanel(null)}
+      {canImport && panel === 'import' && <HistoryImport rooms={rooms} directory={directory} selfId={user?.id} destinationRoomId={importRoomId} close={() => setPanel(null)}
         open={(id) => { setPendingRoom(id); setPanel(null) }} />}
       {native && room && panel === 'export' && <HistoryExport key={room.id} room={room} close={() => setPanel(null)} />}
     </main></AvatarPhotos.Provider>
