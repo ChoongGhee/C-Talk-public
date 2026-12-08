@@ -54,6 +54,10 @@ enum DesktopUpdate {
         #[serde(rename = "messageId")]
         message_id: Uuid,
     },
+    ClientUpdate {
+        kind: &'static str,
+        version: Option<String>,
+    },
 }
 
 #[derive(Default)]
@@ -66,9 +70,17 @@ struct StreamState {
     tray_badged: bool,
     subscriber: Option<(String, Channel<DesktopUpdate>)>,
     open_message: Option<CommittedNotice>,
+    client_version: Option<String>,
 }
 
 impl StreamState {
+    fn publish_client_update(&mut self) {
+        self.push(DesktopUpdate::ClientUpdate {
+            kind: "client_update",
+            version: self.client_version.clone(),
+        });
+    }
+
     fn send(&mut self, update: Update) {
         self.push(DesktopUpdate::Messenger(update));
     }
@@ -754,6 +766,7 @@ fn subscribe_updates(
     updates.send(Update::Connection { online });
     state.publish_network(&mut updates);
     state.publish_open_message(&mut updates);
+    updates.publish_client_update();
     diag::emit(Level::Info, Module::Ipc, Event::IpcReturned, fields);
 }
 
@@ -939,6 +952,7 @@ fn resume(app: &AppHandle) {
         updates.send(Update::Connection { online });
         state.publish_network(&mut updates);
         updates.send(Update::Resumed);
+        updates.publish_client_update();
     }
     state.publish_open_message(&mut updates);
 }
@@ -1122,6 +1136,8 @@ fn main() {
                 && tray_available(app.handle());
             app.state::<Desktop>().updates.0.lock().unwrap().hidden = start_hidden;
             window.title(&title).visible(!start_hidden).build()?;
+            #[cfg(windows)]
+            updater::start(app.handle());
             diag::note(Level::Info, Module::App, Event::WindowCreated);
             if start_hidden {
                 diag::note(Level::Info, Module::App, Event::WindowHidden);
@@ -1159,6 +1175,8 @@ fn main() {
                     }
                     if *focused && window.is_visible().unwrap_or(false) && !minimized {
                         resume(window.app_handle());
+                        #[cfg(windows)]
+                        updater::check_on_focus(window.app_handle());
                     }
                 }
                 WindowEvent::Resized(_) if window.is_minimized().unwrap_or(false) => {
@@ -1185,8 +1203,6 @@ fn main() {
             diagnostics::diagnostic_export,
             connection::diagnostic_network,
             diagnostics::open_diagnostics,
-            #[cfg(windows)]
-            updater::check_client_update,
             #[cfg(windows)]
             updater::install_client_update,
             check_server,

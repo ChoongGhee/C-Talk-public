@@ -90,6 +90,7 @@ export type Update =
   | { kind: 'resumed' }
 
 export type OpenMessageUpdate = { kind: 'open_message'; roomId: string; messageId: string }
+type DesktopUpdate = Update | NetworkUpdate | OpenMessageUpdate | { kind: 'client_update'; version: string | null }
 
 export const messenger = {
   available: isTauri,
@@ -124,9 +125,9 @@ export const messenger = {
     replyTo: string | null,
     mentions: Mention[],
   ) => native ? nativeChat.send(roomId,text,replyTo,mentions) : invoke<Message>('send_message', { roomId, text, replyTo, mentions }),
-  subscribe(callback: (update: Update | NetworkUpdate | OpenMessageUpdate) => void) {
+  subscribe(callback: (update: DesktopUpdate) => void) {
     const token = crypto.randomUUID()
-    const channel = new Channel<Update | NetworkUpdate | OpenMessageUpdate>(callback)
+    const channel = new Channel<DesktopUpdate>(callback)
     const ready = loggedInvoke('subscribe_updates', { token, channel })
     return {
       ready,

@@ -19,6 +19,7 @@ function App() {
   )
   const [network, setNetwork] = useState<NetworkUpdate | null>(null)
   const [target, setTarget] = useState<OpenMessageUpdate | null>(null)
+  const [updateVersion, setUpdateVersion] = useState<string | null>(null)
   const available = features.filter((feature) => !feature.admin || network?.snapshot?.user?.role === 'ADMIN')
   const current = available.find((feature) => feature.id === active) ?? features[0]
   const Screen = current.Screen
@@ -47,6 +48,8 @@ function App() {
       } else if (update.kind === 'open_message') {
         setActive('messenger')
         setTarget(update)
+      } else if (update.kind === 'client_update') {
+        setUpdateVersion(update.version)
       } else {
         useChat.getState().update(update)
       }
@@ -96,7 +99,7 @@ function App() {
           </button>
         ))}
         <div className="rail-bottom">
-          <AppUpdate />
+          <AppUpdate key={updateVersion} version={updateVersion} />
           <button
             className="icon theme"
             aria-label={dark ? '라이트 테마' : '다크 테마'}

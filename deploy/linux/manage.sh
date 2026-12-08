@@ -67,6 +67,10 @@ export_logs() {
 }
 
 case "${1:-}" in
+    setup-attachments)
+        [ "$#" -eq 1 ] || fail 'Usage: sudo sh deploy/linux/manage.sh setup-attachments'
+        exec sh "$deploy_dir/setup-attachments.sh"
+        ;;
     status|start|stop|restart) systemctl "$1" "$service" ;;
     logs) journalctl -u "$service" -n 100 --no-pager ;;
     export-logs) shift; export_logs "$@" ;;
@@ -133,5 +137,5 @@ case "${1:-}" in
         readiness || fail 'Renewal readiness failed. Restore the TLS pair from the backup before restarting.'
         openssl x509 -in "$(setting CTALK_TLS_CERT)" -noout -sha256 -fingerprint
         ;;
-    *) fail 'Usage: sudo sh deploy/linux/manage.sh {status|start|stop|restart|logs|export-logs|backup|update|renew-cert}' ;;
+    *) fail 'Usage: sudo sh deploy/linux/manage.sh {status|start|stop|restart|logs|export-logs|backup|update|renew-cert|setup-attachments}' ;;
 esac

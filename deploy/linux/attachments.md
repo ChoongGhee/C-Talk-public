@@ -1,6 +1,18 @@
 # 채팅 첨부파일 저장소와 전송 계약
 
-## SMB 저장소 설정
+## 대화형 설정
+
+C:Talk Linux 서버에서 배포 패키지를 푼 뒤 실행한다.
+
+```sh
+sudo sh deploy/linux/manage.sh setup-attachments
+```
+
+SMB 공유 경로(`//server/share` 또는 Windows에서 보는 `\\server\share`), Linux 마운트 경로, 쓰기가 가능한 SMB 계정·비밀번호를 입력한다. 도메인을 쓰지 않으면 Enter로 건너뛴다. 마운트 경로 기본값은 `/srv/ctalk/attachments`다. 공유에는 SMB 3.0을 사용한다. 클라이언트는 기존 C:Talk 서버 주소로 연결한다.
+
+스크립트는 임시 마운트에서 쓰기 권한을 확인한 뒤 systemd 마운트, C:Talk 환경 파일, 서비스 설정을 적용하고 서버를 재시작한다. 인증 정보는 Linux 서버의 `/etc/ctalk/smb-managed.credentials`에 root 전용으로 저장한다. 기존 수동 마운트를 사용하는 서버는 그 설정을 계속 사용할 수 있다. 스크립트로 전환할 때는 기존 마운트와 겹치지 않는 전용 경로를 고른다.
+
+## 수동 설정
 
 1. C:Talk Linux 서버에 CIFS 마운트 도구를 준비한다. 첨부 전용 공유를 사용하고 공유 ACL에서 C:Talk 전용 SMB 계정과 백업 운영 계정에 필요한 권한을 부여한다. 클라이언트는 C:Talk HTTPS를 통해 원본에 접근한다. [mount.cifs 매뉴얼](https://man7.org/linux/man-pages/man8/mount.cifs.8.html)
 2. 승인된 SMB 계정과 비밀번호는 서버의 `/etc/ctalk/smb.credentials`에 `username=…`, `password=…` 형식으로 저장한다. 필요한 경우 `domain=…`을 추가한다. 소유권은 `root:root`, 권한은 `0600`을 사용한다. 메신저 서비스에는 마운트 경로를 전달한다.
