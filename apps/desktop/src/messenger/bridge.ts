@@ -14,6 +14,9 @@ export type Room = {
   kind?: 'direct' | 'group'
   selfChat?: boolean
   archived?: boolean
+  announcement?: { text: string | null }
+  cover?: { jpeg: string | null }
+  everyoneMentions?: boolean
   headMessageSeq?: string
   lastReadMessageSeq?: string
   memberReads?: MemberReadCursor[] | null
@@ -21,6 +24,7 @@ export type Room = {
 export type MemberReadCursor = { userId: string; membershipId: string; lastReadMessageSeq: string }
 export type Member = { id: string; name: string; roomRole?: 'owner' | 'member' }
 export type Mention = { userId: string; start: number; end: number }
+export const everyoneMentionId = '00000000-0000-0000-0000-000000000000'
 export type Message = {
   position: number | string
   id: string
@@ -43,7 +47,8 @@ export type Message = {
 }
 export type PollSnapshot = {
   title: string
-  options: { id: string; label: string; count: number }[]
+  anonymous?: boolean
+  options: { id: string; label: string; count: number; voters?: { id: string; name: string }[] }[]
   mine: string | null
   closed: boolean
   canVote: boolean
@@ -71,8 +76,8 @@ export type NetworkUpdate = {
     phase: 'signed_out' | 'connecting' | 'ready' | 'reconnecting' | 'ended' | 'blocked'
     certificateChanged?: boolean
     user: { userId: string; displayName: string; role: 'USER' | 'ADMIN' } | null
-    rooms: { rooms: { roomId: string; name: string; kind: 'direct' | 'group'; selfChat?: boolean; archived: boolean; headMessageSeq: string; unreadCount: number; readState: { lastReadMessageSeq: string };
-      memberReads?: MemberReadCursor[] | null }[] } | null
+    rooms: { rooms: { roomId: string; name: string; kind: 'direct' | 'group'; selfChat?: boolean; archived: boolean; headMessageSeq: string; unreadCount: number; readState: { membershipId: string; lastReadMessageSeq: string };
+      memberReads?: MemberReadCursor[] | null; announcement?: Room['announcement']; cover?: Room['cover']; everyoneMentions?: boolean }[] } | null
     reason: string | null
     cacheRevision: number
     directoryRevision: number

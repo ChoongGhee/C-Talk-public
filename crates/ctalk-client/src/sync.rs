@@ -770,11 +770,14 @@ async fn publish_live(
     }
     if let Some(session_id) = state.borrow().session_id {
         for draft in applied.notices {
+            crate::diagnostics::note(crate::diagnostics::Level::Debug, crate::diagnostics::Module::App,
+                crate::diagnostics::Event::DesktopNotificationCommitted);
             let _ = notices.send(CommittedNotice {
                 session_id,
                 room_id,
                 membership_id,
                 message_id: draft.message_id,
+                message_seq: draft.message_seq,
                 kind: draft.kind,
                 sender: draft.sender,
                 excerpt: draft.excerpt,

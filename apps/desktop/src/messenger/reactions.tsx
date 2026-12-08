@@ -1,7 +1,12 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { invoke } from '@tauri-apps/api/core'
 import { create } from 'zustand'
 import catalog from '../../../../crates/messenger-core/reactions.json'
 import { Modal } from '../ui'
+import {
+  CustomEmojiGlyph, customEmojiLimit, customEmojiName, customEmojiReaction, customEmojiToken,
+  useCustomEmoji, type CustomEmoji,
+} from './customEmoji'
 
 const defaults = ['thumbs_up', 'heart', 'tada', 'eyes', 'raised_hands']
 const preferenceKey = 'ctalk.quick-reactions'
@@ -85,10 +90,14 @@ export function QuickReactionsSettings() {
 
 export function EmojiPalette({ active, choose }: {
   active?: ReadonlySet<string>
-  choose: (item: (typeof catalog)[number]) => void
+  choose: (item: Pick<(typeof catalog)[number], 'id' | 'emoji'>) => void
 }) {
+  const custom = useCustomEmoji()
+  const refresh = custom?.refresh
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('')
+  const [registering, setRegistering] = useState(false)
+  useEffect(() => { refresh?.() }, [refresh])
   const text = query.trim().toLowerCase()
   const matches = catalog.filter(
     (item) =>
@@ -97,6 +106,8 @@ export function EmojiPalette({ active, choose }: {
         value.toLowerCase().includes(text),
       ),
   )
+  const customMatches = !category || category === '커스텀'
+    ? Array.from(custom?.catalog.values() ?? []).filter(({ name }) => name.includes(text)) : []
   return (
     <>
       <input
@@ -107,18 +118,22 @@ export function EmojiPalette({ active, choose }: {
         onChange={(event) => setQuery(event.target.value)}
       />
       <div className="emoji-categories" role="group" aria-label="이모지 카테고리">
-        {['', ...categories].map((value) => (
+        {['', ...categories, ...(custom?.available ? ['커스텀'] : [])].map((value) => (
           <button
             type="button"
             key={value}
             aria-pressed={category === value}
-            onClick={() => setCategory(value)}
+            onClick={() => { setCategory(value); if (value === '커스텀') refresh?.() }}
           >
             {value || '전체'}
           </button>
         ))}
       </div>
-      {matches.length ? (
+      {category === '커스텀' && custom?.online && (registering
+        ? <RegisterEmoji done={(item) => { custom.add(item); setQuery(''); setRegistering(false) }}
+          close={() => setRegistering(false)} />
+        : <button className="custom-emoji-register-button" type="button" onClick={() => setRegistering(true)}>이모지 등록</button>)}
+      {matches.length || customMatches.length ? (
         <div className="emoji-grid" role="group" aria-label="이모지 목록">
           {matches.map((item) => (
             <button
@@ -132,12 +147,58 @@ export function EmojiPalette({ active, choose }: {
               {item.emoji}
             </button>
           ))}
+          {customMatches.map(({ name }) => {
+            const id = customEmojiReaction + name
+            return <button type="button" key={id} aria-label={name} title={name} aria-pressed={active?.has(id)}
+              onClick={() => choose({ id, emoji: customEmojiToken(name) })}><CustomEmojiGlyph name={name} /></button>
+          })}
         </div>
       ) : (
         <p className="muted">검색 결과가 없습니다.</p>
       )}
     </>
   )
+}
+
+function RegisterEmoji({ done, close }: { done: (item: CustomEmoji) => void; close: () => void }) {
+  const [name, setName] = useState('')
+  const [file, setFile] = useState<File>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function register() {
+    if (!file || busy || !customEmojiName.test(name)) return
+    if (!file.size || file.size > customEmojiLimit) {
+      setError('이미지는 256 KiB 이하여야 합니다.')
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      const saved = await invoke<CustomEmoji>('register_emoji', await file.arrayBuffer(), {
+        headers: { 'x-ctalk-emoji-name': name },
+      })
+      done(saved)
+    } catch (cause) {
+      const code = typeof cause === 'object' && cause && 'code' in cause ? cause.code : null
+      setError(code === 'invalid_input' || code === 'invalid_request'
+        ? '이미지 형식과 크기, 이름 중복 및 서버 등록 한도를 확인해 주세요.'
+        : '이모지를 등록할 수 없습니다. 서버 연결을 확인해 주세요.')
+    } finally { setBusy(false) }
+  }
+
+  return <fieldset className="custom-emoji-register" disabled={busy}>
+    <legend>공용 이모지 등록</legend>
+    <input aria-label="이모지 이름" placeholder="이름 (영문 소문자·숫자)" maxLength={24}
+      value={name} onChange={(event) => setName(event.target.value.toLowerCase())} />
+    <input type="file" aria-label="이모지 이미지" accept=".png,.gif,.webp,image/png,image/gif,image/webp"
+      onChange={(event) => { setFile(event.target.files?.[0]); setError('') }} />
+    <small>PNG, GIF, WebP · 최대 256×256 · 256 KiB</small>
+    <div><button type="button" onClick={close}>취소</button>
+      <button className="primary" type="button" disabled={!file || !customEmojiName.test(name)}
+        onClick={() => void register()}>{busy ? '등록 중…' : '등록'}</button></div>
+    {error && <small role="alert" className="error">{error}</small>}
+  </fieldset>
 }
 
 export function ReactionPicker({ active, choose, close }: {

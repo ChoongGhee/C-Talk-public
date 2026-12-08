@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { Modal, SearchField } from '../ui'
-import { Avatar } from './Avatar'
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
+import { UserRoundMinus } from 'lucide-react'
+import { IconButton, Modal, SearchField } from '../ui'
+import { Avatar, avatarThumbnail } from './Avatar'
 import { errorMessage, type Member, type Room } from './bridge'
 import type { DirectoryMember, DirectorySnapshot } from './MemberDirectory'
 import { nativeChat, trackedCommand, type TrackedCommand } from './nativeChat'
+import { RoomIcon } from './RoomList'
 import { useChat } from './store'
 
 type RoomAction = ReturnType<typeof useRoomAction>
@@ -21,7 +23,7 @@ function useRoomAction(done: (roomId: string | null) => void, attempts?: RoomAtt
     return () => { mounted.current = false }
   }, [])
   async function run(command: TrackedCommand, retry = false) {
-    if (running.current) return
+    if (running.current || !mounted.current) return
     running.current = true
     attempts?.set(key, command)
     setAttempt(command)
@@ -166,13 +168,16 @@ export function RoomCreate({ close, directory, peer, open }: {
   </Modal>
 }
 
-export function RoomMembers({ room, members, startGroup }: {
+export function RoomMembers({ room, members, canRemove, attempts, startGroup }: {
   room?: Room
   members: Member[]
+  canRemove: boolean
+  attempts: RoomAttempts
   startGroup: (peer: Member) => void
 }) {
   const ownId = useChat((state) => state.user?.id)
   const online = useChat((state) => state.online)
+  const [removing, setRemoving] = useState<Member | null>(null)
   const peer = room?.kind === 'direct' && !room.selfChat && !room.archived
     ? members.find((member) => member.id !== ownId)
     : undefined
@@ -181,12 +186,42 @@ export function RoomMembers({ room, members, startGroup }: {
       <Avatar member={member} presence={Boolean(room)} /><b>{member.name}</b>
       {member.id === ownId && <small>나</small>}
       {room?.kind === 'group' && member.roomRole === 'owner' && <small>방장</small>}
+      {canRemove && member.roomRole === 'member' && member.id !== ownId && <IconButton
+        className="icon member-remove" label={member.name + ' 내보내기'} disabled={!online}
+        onClick={() => setRemoving(member)}><UserRoundMinus size={16} /></IconButton>}
     </div>)}
       {!members.length && <p role="status">참여자를 불러오는 중입니다.</p>}
     </div>
     {peer && <button type="button" className="primary" disabled={!online}
       onClick={() => startGroup(peer)}>새 그룹 대화</button>}
+    {room && canRemove && removing && <RoomRemoveMember key={removing.id} room={room} member={removing}
+      attempts={attempts} close={() => setRemoving(null)} />}
   </>
+}
+
+function RoomRemoveMember({ room, member, attempts, close }: {
+  room: Room
+  member: Member
+  attempts: RoomAttempts
+  close: () => void
+}) {
+  const online = useChat((state) => state.online)
+  const action = useRoomAction(close, attempts, 'remove:' + room.id + ':' + member.id)
+  return <Modal title="참여자 내보내기" close={() => { if (!action.busy) close() }}>
+    <form className="native-dialog" onSubmit={(event) => {
+      event.preventDefault()
+      if (online && !action.attempt) void action.run(trackedCommand(room.id, 'room.members.set', {
+        addUserIds: [], removeUserIds: [member.id],
+      }))
+    }}>
+      <p>‘{room.name}’에서 <strong>{member.name}</strong> 님을 내보내시겠습니까?</p>
+      <ActionStatus action={action} online={online} />
+      {!action.attempt && <div className="group-actions">
+        <button type="button" className="secondary" onClick={close}>취소</button>
+        <button type="submit" className="secondary member-remove" disabled={!online}>내보내기</button>
+      </div>}
+    </form>
+  </Modal>
 }
 
 export function RoomInvite({ room, members, directory, attempts, close, invited }: {
@@ -272,4 +307,89 @@ export function RoomNameEditor({ room, attempts, close }: { room: Room; attempts
     </div>}
     <ActionStatus action={action} online={online} />
   </form>
+}
+
+export function RoomAnnouncementEditor({ room, attempts, close }: { room: Room; attempts: RoomAttempts; close: () => void }) {
+  const key = 'announcement:' + room.id
+  const field = useId()
+  const online = useChat((state) => state.online)
+  const current = room.announcement?.text ?? ''
+  const [text, setText] = useState(() => {
+    const pending = attempts.get(key)
+    return pending?.kind === 'room.announcement.set' && typeof pending.data.text === 'string' ? pending.data.text : current
+  })
+  const input = useRef<HTMLTextAreaElement>(null)
+  const action = useRoomAction(close, attempts, key)
+  useEffect(() => { input.current?.focus({ preventScroll: true }) }, [])
+  const value = text.trim()
+  const tooLong = new TextEncoder().encode(value).length > 4096
+  const ready = online && !action.attempt && !action.busy
+  function change(text: string | null) {
+    if (ready) void action.run(trackedCommand(room.id, 'room.announcement.set', { text }))
+  }
+  return <form className="native-dialog room-announcement" aria-label="채팅방 공지 편집" onSubmit={(event) => {
+    event.preventDefault()
+    if (value && value !== current && !tooLong) change(value)
+  }} onKeyDown={(event) => {
+    if (event.key === 'Escape' && !event.nativeEvent.isComposing && !action.busy) {
+      event.stopPropagation()
+      close()
+    }
+  }}>
+    <label htmlFor={field}>공지 내용</label>
+    <textarea id={field} ref={input} rows={3} value={text} readOnly={Boolean(action.attempt)}
+      onChange={(event) => setText(event.target.value)} />
+    {tooLong && <p className="error" role="alert">공지는 4,096바이트 이하로 작성해 주세요.</p>}
+    <ActionStatus action={action} online={online} />
+    {!action.attempt && <div className="group-actions">
+      <button className="primary" disabled={!ready || !value || tooLong || value === current}>공지 저장</button>
+      {current && <button type="button" className="secondary" disabled={!ready} onClick={() => change(null)}>공지 해제</button>}
+      <button type="button" className="secondary" onClick={close}>취소</button>
+    </div>}
+  </form>
+}
+
+export function RoomCoverEditor({ room, attempts, close }: { room: Room; attempts: RoomAttempts; close: () => void }) {
+  const online = useChat((state) => state.online)
+  const input = useRef<HTMLInputElement>(null)
+  const [preparing, setPreparing] = useState(false)
+  const [fileError, setFileError] = useState('')
+  const action = useRoomAction(close, attempts, 'cover:' + room.id)
+  const busy = preparing || action.busy
+
+  async function save(file: File | null) {
+    if (!online || busy || action.attempt) return
+    setPreparing(true)
+    setFileError('')
+    try {
+      const jpeg = file ? await avatarThumbnail(file, '채팅방 대표 사진') : null
+      await action.run(trackedCommand(room.id, 'room.cover.set', { jpeg }))
+    } catch (cause) {
+      setFileError(errorMessage(cause))
+    } finally {
+      setPreparing(false)
+    }
+  }
+
+  return <Modal title="채팅방 대표 이미지" close={() => { if (!busy) close() }}>
+    <div className="native-dialog">
+      <div className="room-cover-preview"><RoomIcon room={room} /><strong>{room.name}</strong></div>
+      <input ref={input} type="file" hidden accept="image/jpeg,image/png,image/webp" aria-label="채팅방 이미지 파일"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0]
+          event.currentTarget.value = ''
+          if (file) void save(file)
+        }} />
+      {fileError && <p role="alert">{fileError}</p>}
+      {preparing && !action.busy && <p role="status">이미지를 준비하는 중입니다.</p>}
+      <ActionStatus action={action} online={online} />
+      {!action.attempt && <div className="group-actions">
+        <button type="button" className="primary" disabled={busy || !online} onClick={() => input.current?.click()}>
+          {room.cover?.jpeg ? '이미지 변경' : '이미지 선택'}
+        </button>
+        {room.cover?.jpeg && <button type="button" className="secondary" disabled={busy || !online}
+          onClick={() => void save(null)}>이미지 삭제</button>}
+      </div>}
+    </div>
+  </Modal>
 }

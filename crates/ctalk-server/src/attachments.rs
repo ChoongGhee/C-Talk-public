@@ -27,6 +27,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
+pub(crate) mod emoji;
+
 const MAX_BYTES: i64 = 1024 * 1024 * 1024 - 1;
 const CHUNK_BYTES: usize = 64 * 1024;
 const BODY_IDLE: Duration = Duration::from_secs(30);

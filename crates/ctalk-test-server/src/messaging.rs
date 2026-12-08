@@ -136,8 +136,8 @@ fn append_event(
         event_id: Uuid::new_v4(),
         room_id: room.id,
         event_seq: Seq(room.events.len() as i64 + 1),
-        actor_user_id: Some(actor),
-        command_id: Some(command),
+        actor_user_id: (!body.is_anonymous_poll_update()).then_some(actor),
+        command_id: (!body.is_anonymous_poll_update()).then_some(command),
         occurred_at: timestamp(OffsetDateTime::now_utc()),
         payload: body,
     };
@@ -199,6 +199,8 @@ fn create_room(
     let mut room = FixtureRoom {
         id: Uuid::new_v4(),
         name: name.clone(),
+        announcement: None,
+        cover_jpeg: None,
         members,
         messages: vec![],
         events: vec![],
@@ -311,6 +313,53 @@ fn apply(
                 RoomEventBody::RoomUpdated {
                     name: room.name.clone(),
                     archived: *archived,
+                    announcement: None,
+                    cover: None,
+                },
+                false,
+            )
+        }
+        CommandBody::RoomAnnouncementSet { text } => {
+            if room.kind != RoomKind::Group || !matches!(member.room_role, RoomRole::Owner) {
+                return Err(ErrorCode::Forbidden);
+            }
+            let text = normalize_announcement(text.as_deref())?;
+            if room.announcement.as_deref() == text {
+                return Ok((None, false));
+            }
+            room.announcement = text.map(str::to_owned);
+            (
+                RoomEventBody::RoomUpdated {
+                    name: room.name.clone(),
+                    archived: room.archived,
+                    announcement: Some(RoomAnnouncement {
+                        text: room.announcement.clone(),
+                    }),
+                    cover: None,
+                },
+                false,
+            )
+        }
+        CommandBody::RoomCoverSet { jpeg } => {
+            if room.kind != RoomKind::Group || !matches!(member.room_role, RoomRole::Owner) {
+                return Err(ErrorCode::Forbidden);
+            }
+            if jpeg
+                .as_ref()
+                .is_some_and(|jpeg| jpeg.len() > AVATAR_BASE64_LIMIT || !jpeg.starts_with("/9j/"))
+            {
+                return Err(ErrorCode::InvalidRequest);
+            }
+            if &room.cover_jpeg == jpeg {
+                return Ok((None, false));
+            }
+            room.cover_jpeg.clone_from(jpeg);
+            (
+                RoomEventBody::RoomUpdated {
+                    name: room.name.clone(),
+                    archived: room.archived,
+                    announcement: None,
+                    cover: Some(RoomCover { jpeg: jpeg.clone() }),
                 },
                 false,
             )
@@ -363,6 +412,10 @@ fn apply(
             message_id,
             title,
             options,
+        } | CommandBody::PollCreateAnonymous {
+            message_id,
+            title,
+            options,
         } => {
             let title = title.trim();
             let mut ids = HashSet::new();
@@ -387,6 +440,8 @@ fn apply(
                 options: options.clone(),
                 votes: vec![],
                 closed_event_seq: None,
+                anonymous: matches!(&command.body, CommandBody::PollCreateAnonymous { .. }),
+                counts: Default::default(),
             });
             put_message(room, &message, receipt);
             (RoomEventBody::MessageCreated { message }, false)
@@ -430,7 +485,11 @@ fn validate_text(
         if mark.start < end
             || mark.start >= mark.end
             || mark.end as usize > size
-            || room.member(mark.user_id).is_none()
+            || if mark.user_id.is_nil() {
+                room.kind != RoomKind::Group || !mark.valid_everyone_token(text)
+            } else {
+                room.member(mark.user_id).is_none()
+            }
         {
             return Err(ErrorCode::InvalidRequest);
         }
@@ -556,6 +615,7 @@ fn change_message(
                 user_id: actor,
                 reaction_id: reaction_id.clone(),
                 active: *active,
+                target_author_id: message.imported_byline.is_none().then_some(message.sender_id),
             }
         }
         CommandBody::PollVote { option_id, .. } => {
@@ -583,10 +643,10 @@ fn change_message(
                     option_id: *option,
                 });
             }
-            RoomEventBody::PollVoteChanged {
-                message_id: id,
-                user_id: actor,
-                option_id: *option_id,
+            if poll.anonymous {
+                RoomEventBody::MessageUpdated { message: super::fixture_sync::public_message(message) }
+            } else {
+                RoomEventBody::PollVoteChanged { message_id: id, user_id: actor, option_id: *option_id }
             }
         }
         CommandBody::PollClose { .. } => {
@@ -834,7 +894,7 @@ pub(super) async fn context(
         .ok_or(ApiError(ErrorCode::MessageNotFound))?;
     let start = index.saturating_sub(before);
     let end = (index + 1 + after).min(room.messages.len());
-    let messages = room.messages[start..end].to_vec();
+    let messages = room.messages[start..end].iter().map(super::fixture_sync::public_message).collect::<Vec<_>>();
     Ok(Json(MessageContext {
         anchor_message_id: anchor,
         page: MessagePage {

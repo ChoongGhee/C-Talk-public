@@ -10,12 +10,13 @@ import {
   X,
 } from 'lucide-react'
 import { trace } from '../diagnostics'
-import { errorMessage, type Member, type Room } from './bridge'
+import { errorMessage, everyoneMentionId, type Member, type Room } from './bridge'
 import type { DirectorySnapshot } from './MemberDirectory'
 import { PollComposer } from './Poll'
 import { EmojiPalette } from './reactions'
 import { noMentions, useChat } from './store'
 import { AttachmentDraftList } from './Attachments'
+import { clipboardImages, isGif, nativeClipboardGif } from './attachmentTransfer'
 
 type TextSelection = { start: number; end: number; direction: 'forward' | 'backward' | 'none' }
 type SlashCommand = {
@@ -81,7 +82,8 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
     text.slice(0, caret).match(/(?:^|\s)@([^\s@]*)$/u)
   const needle = match ? match[1].toLowerCase() : ''
   const mentionMatches = match
-    ? members.filter((member) => member.name.toLowerCase().includes(needle))
+    ? [...members.filter((member) => member.name.toLowerCase().includes(needle)),
+        ...(room?.everyoneMentions && 'everyone'.startsWith(needle) ? [{ id: everyoneMentionId, name: 'everyone' }] : [])]
     : []
   const commands: SlashCommand[] = [
     { name: 'help', description: '사용 가능한 명령어 보기', run: showHelp },
@@ -231,7 +233,9 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
   const canAttach = native && canSend && !sending && !direct?.attempt && !attachments?.sending && !attachments?.attempt && !poll
   const retrying = (!attachments?.sending && (attachments?.attempt || (hasAttachments && attachments?.error)))
     || (direct?.attempt && !direct.sending)
-  function attach(files: File[]) { if (canAttach) useChat.getState().addAttachments(attachmentKey, files) }
+  function attach(files: File[], fromClipboard = false) {
+    if (canAttach) useChat.getState().addAttachments(attachmentKey, files, fromClipboard)
+  }
 
   return (
     <div className="compose-wrap">
@@ -299,7 +303,7 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
           >
             {mentionMatches.length ? (
               mentionMatches.map((member, index) => {
-                const details = mentionDetails.get(member.id)
+                const details = member.id === everyoneMentionId ? '채팅방 전체 참여자' : mentionDetails.get(member.id)
                 return <button
                   type="button"
                   className="mention-option"
@@ -337,7 +341,8 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
           </div>
         )}
         {hasAttachments && attachments && <AttachmentDraftList files={attachments.files} sending={Boolean(attachments.sending)}
-          locked={Boolean(attachments.attempt)} remove={(id) => useChat.getState().removeAttachment(attachmentKey, id)} />}
+          locked={Boolean(attachments.attempt)} failed={Boolean(attachments.error)}
+          remove={(id) => useChat.getState().removeAttachment(attachmentKey, id)} />}
         <textarea
           ref={input}
           aria-label="메시지 작성"
@@ -356,10 +361,21 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
           onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
           onPaste={(event) => {
             if (!canAttach) return
-            const images = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith('image/'))
-            if (!images.length) return
+            const images = clipboardImages(event.clipboardData)
+            const tryNative = event.isTrusted && !images.some(isGif)
+              && (images.length > 0 || !event.clipboardData.types.some((type) => type.startsWith('text/')))
+            if (!images.length && !tryNative) return
             event.preventDefault()
-            attach(images)
+            if (!tryNative) {
+              attach(images, true)
+              return
+            }
+            const field = event.currentTarget
+            void nativeClipboardGif().then((gif) => {
+              if (field === input.current && field.dataset.clipboardImages !== undefined) {
+                attach(gif ? [gif] : images, true)
+              }
+            })
           }}
           onChange={(event) => {
             if (roomId) draft(roomId, event.target.value)
@@ -445,6 +461,8 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
                 >
                   <AtSign />
                 </button>
+              </>
+            )}
                 <button
                   type="button"
                   className="icon"
@@ -467,8 +485,6 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
                 >
                   <Smile />
                 </button>
-              </>
-            )}
           </div>
           <div>
             <span className="send-hint">Shift + Enter 줄바꿈</span>
@@ -490,7 +506,7 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
           close={() => closePoll()}
           submitted={() => closePoll(true)}
         />}
-        {room && emojiSelection && <div className="composer-emoji" id="composer-emoji-picker"
+        {emojiSelection && <div className="composer-emoji" id="composer-emoji-picker"
           ref={emojiPopover} role="dialog" aria-label="이모지 입력">
           <EmojiPalette choose={({ emoji }) => {
             setEmojiSelection(null)

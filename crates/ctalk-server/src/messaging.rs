@@ -190,6 +190,14 @@ async fn apply(
         }
         match body {
             RoomRename { name } => (rooms::rename(db, &room, owner, name).await?, vec![]),
+            RoomAnnouncementSet { text } => (
+                rooms::set_announcement(db, &room, owner, text.as_deref()).await?,
+                vec![],
+            ),
+            RoomCoverSet { jpeg } => (
+                rooms::set_cover(db, &room, owner, jpeg.as_deref()).await?,
+                vec![],
+            ),
             RoomLeave {} => (
                 Some(rooms::leave(db, &room, actor, owner).await?),
                 vec![actor],
@@ -322,12 +330,13 @@ pub async fn record_event(
          WHERE room_id=$1 RETURNING last_event_seq",
     ).bind(room_id).bind(msg).fetch_one(&mut *db).await?;
     let now = OffsetDateTime::now_utc();
+    let anonymous = payload.is_anonymous_poll_update();
     let event = RoomEvent {
         event_id: Uuid::new_v4(),
         room_id,
         event_seq: Seq(event_seq),
-        actor_user_id: Some(actor),
-        command_id,
+        actor_user_id: (!anonymous).then_some(actor),
+        command_id: command_id.filter(|_| !anonymous),
         occurred_at: timestamp(now),
         payload,
     };
@@ -339,7 +348,7 @@ pub async fn record_event(
     let data = body.get("data").ok_or(ApiError(Code::Unavailable))?;
     sqlx::query("INSERT INTO room_events(room_id,event_seq,event_id,actor_user_id,command_id,occurred_at,kind,data)
                  VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
-        .bind(room_id).bind(event_seq).bind(event.event_id).bind(actor).bind(command_id)
+        .bind(room_id).bind(event_seq).bind(event.event_id).bind(event.actor_user_id).bind(event.command_id)
         .bind(now).bind(kind).bind(DbJson(data)).execute(&mut *db).await?;
     Ok(event)
 }

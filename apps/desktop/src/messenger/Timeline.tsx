@@ -38,10 +38,12 @@ export const Timeline = memo(function Timeline({ tool }: { tool: RoomTool | null
   const loadOlder = useChat((state) => state.loadOlder)
   const firstIndex = useChat((state) => state.firstIndex)
   const highlight = useChat((state) => state.highlight)
+  const bottomTarget = useChat((state) => state.bottomTarget)
   const historical = useChat((state) => state.historical)
   const online = useChat((state) => state.online)
   const roomId = useChat((state) => state.roomId)
   const list = useRef<VirtuosoHandle>(null)
+  const scrollToBottom = useCallback(() => list.current?.scrollToIndex({ index: 'LAST', align: 'end' }), [])
   const scroller = useRef<HTMLElement | null>(null)
   const readTimer = useRef<number>(0)
   const readCycle = useRef(0)
@@ -125,6 +127,13 @@ export const Timeline = memo(function Timeline({ tool }: { tool: RoomTool | null
   useLayoutEffect(() => {
     if (popup && (!menuMessage || !popup.anchor.element.isConnected)) setPopup(null)
   }, [popup, menuMessage])
+  useEffect(() => {
+    if (!bottomTarget || !list.current) return
+    const target = rows.find(({ id }) => id === bottomTarget.messageId)
+    if (!target || (bottomTarget.waitForAttachments && !target.attachments?.length)) return
+    scrollToBottom()
+    useChat.setState((state) => state.bottomTarget === bottomTarget ? { bottomTarget: null } : state)
+  }, [bottomTarget, rows, scrollToBottom])
   useEffect(() => {
     if (!highlight) return
     const index = useChat
@@ -220,7 +229,7 @@ export const Timeline = memo(function Timeline({ tool }: { tool: RoomTool | null
           onClick={() => {
             const state = useChat.getState()
             if (historical) void state.select(state.roomId, state.peer?.phase === 'room' ? state.peer : null)
-            else list.current?.scrollToIndex({ index: 'LAST', align: 'end' })
+            else scrollToBottom()
           }}
         >
           <ArrowDown size={14} />

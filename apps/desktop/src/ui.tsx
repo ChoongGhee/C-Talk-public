@@ -48,10 +48,12 @@ export function DiagnosticsButton() {
 export function Modal({
   title,
   close,
+  className,
   children,
 }: {
   title: string
   close: () => void
+  className?: string
   children: ReactNode
 }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -64,7 +66,7 @@ export function Modal({
   return (
     <dialog
       ref={ref}
-      className="modal"
+      className={className ? 'modal ' + className : 'modal'}
       aria-label={title}
       onCancel={(e) => {
         e.preventDefault()

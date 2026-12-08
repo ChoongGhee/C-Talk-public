@@ -1,12 +1,37 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { Download } from 'lucide-react'
 import { Modal } from './ui'
 
+const dismissedKey = 'ctalk.dismissed-update-version'
+let dismissedVersion: string | null = null
+
 export function AppUpdate({ version }: { version: string | null }) {
   const [open, setOpen] = useState(false)
+  const [current, setCurrent] = useState<string | null>(null)
   const [installing, setInstalling] = useState(false)
   const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!version) { setOpen(false); return }
+    let active = true
+    void invoke<string>('current_client_version').then((installed) => {
+      if (active) setCurrent(installed)
+    }).catch(() => {})
+    let dismissed = dismissedVersion
+    try { dismissed = localStorage.getItem(dismissedKey) ?? dismissed } catch { /* Keep session preference. */ }
+    if (dismissed !== version) setOpen(true)
+    return () => { active = false }
+  }, [version])
+
+  function dismiss() {
+    if (installing) return
+    setOpen(false)
+    dismissedVersion = version
+    if (version) {
+      try { localStorage.setItem(dismissedKey, version) } catch { /* Keep session preference. */ }
+    }
+  }
 
   async function install() {
     setError('')
@@ -28,7 +53,8 @@ export function AppUpdate({ version }: { version: string | null }) {
       onClick={() => setOpen(true)}>
       <Download size={19} /><span>업데이트</span>
     </button>
-    {open && <Modal title={`C:Talk v${version} 업데이트`} close={() => { if (!installing) setOpen(false) }}>
+    {open && <Modal title={`C:Talk v${version} 업데이트`} close={dismiss}>
+      {current && <p>현재 버전 v{current} → 설치 가능 버전 v{version}</p>}
       <p>준비가 완료되면 C:Talk이 종료되고 새 버전으로 다시 열립니다.</p>
       {error && <p className="error" role="alert">{error}</p>}
       <button className="primary" type="button" disabled={installing} onClick={() => void install()}>

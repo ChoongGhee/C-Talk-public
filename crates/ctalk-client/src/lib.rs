@@ -1,5 +1,6 @@
 //! C:Talk session runtime. Its lifetime is independent of the desktop window.
 pub mod diagnostics;
+pub mod link_preview;
 mod server_settings;
 pub use server_settings::ServerSettings;
 mod storage;
@@ -129,6 +130,7 @@ pub enum NoticeKind {
     Message,
     Mention,
     Reply,
+    Reaction,
 }
 
 #[derive(Clone, Debug)]
@@ -137,6 +139,7 @@ pub struct CommittedNotice {
     pub room_id: Uuid,
     pub membership_id: Uuid,
     pub message_id: Uuid,
+    pub message_seq: Option<Seq>,
     pub kind: NoticeKind,
     pub sender: String,
     pub excerpt: String,
@@ -230,6 +233,17 @@ impl SessionManager {
             && snapshot.rooms.as_ref().is_some_and(|rooms| {
                 rooms.rooms.iter().any(|room| {
                     room.room_id == notice.room_id && room.membership_id == notice.membership_id
+                })
+            })
+    }
+
+    pub fn notice_obsolete(&self, notice: &CommittedNotice) -> bool {
+        let snapshot = self.snapshot();
+        snapshot.session_id != Some(notice.session_id)
+            || snapshot.rooms.as_ref().is_some_and(|rooms| {
+                !rooms.rooms.iter().any(|room| {
+                    room.room_id == notice.room_id && room.membership_id == notice.membership_id
+                        && notice.message_seq.is_none_or(|seq| seq > room.read_state.last_read_message_seq)
                 })
             })
     }
@@ -354,6 +368,26 @@ impl SessionManager {
             return Err(ClientError::Remote(ErrorCode::SessionRevoked));
         }
         Ok(cached.map(|(_, snapshot)| snapshot))
+    }
+
+    pub async fn own_poll_vote(&self, room: Uuid, message: Uuid) -> Result<Option<Uuid>, ClientError> {
+        let session = self.ready_session(false).await?;
+        self.api.own_poll_vote(&session.session_token, room, message).await
+    }
+
+    pub async fn custom_emoji(&self) -> Result<Vec<ctalk_protocol::CustomEmoji>, ClientError> {
+        let session = self.ready_session(false).await?;
+        self.api.custom_emoji(&session.session_token).await
+    }
+
+    pub async fn register_emoji(&self, name: &str, bytes: Vec<u8>) -> Result<ctalk_protocol::CustomEmoji, ClientError> {
+        let session = self.ready_session(false).await?;
+        self.api.register_emoji(&session.session_token, name, bytes).await
+    }
+
+    pub async fn emoji_image(&self, name: &str) -> Result<Vec<u8>, ClientError> {
+        let session = self.ready_session(false).await?;
+        self.api.emoji_image(&session.session_token, name).await
     }
 
     pub async fn set_avatar(&self, avatar: Option<String>) -> Result<(), ClientError> {
@@ -636,6 +670,7 @@ impl SessionManager {
             &command.body,
             CommandBody::ReactionSet { .. }
                 | CommandBody::PollCreate { .. }
+                | CommandBody::PollCreateAnonymous { .. }
                 | CommandBody::PollVote { .. }
                 | CommandBody::PollClose { .. }
         ) {

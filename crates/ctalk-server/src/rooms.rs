@@ -1,5 +1,5 @@
 use crate::{
-    auth,
+    auth, directory,
     http::{bearer, ApiError},
 };
 use axum::{
@@ -11,8 +11,9 @@ use axum::{
     Json,
 };
 use ctalk_protocol::{
-    DirectRoomQuery, ErrorCode as Code, MemberReadCursor, MemberView, ReadState, RoomEventBody,
-    RoomKind, RoomRole, RoomSummary, Rooms, Seq, UserView,
+    normalize_announcement, DirectRoomQuery, ErrorCode as Code, MemberReadCursor, MemberView,
+    ReadState, RoomAnnouncement, RoomCover, RoomEventBody, RoomKind, RoomRole, RoomSummary, Rooms,
+    Seq, UserView,
 };
 use serde::Serialize;
 use sqlx::{PgConnection, Postgres, Transaction};
@@ -64,6 +65,8 @@ pub struct Summary {
     direct: bool,
     self_chat: bool,
     name: String,
+    announcement: Option<String>,
+    cover_jpeg: Option<String>,
     archived: bool,
     membership_id: Uuid,
     last_event_seq: i64,
@@ -81,7 +84,7 @@ pub async fn summaries(
 ) -> Result<Vec<Summary>, ApiError> {
     Ok(sqlx::query_as::<_, Summary>(
         "SELECT r.room_id, r.kind = 'direct' AS direct, COALESCE(r.direct_low=r.direct_high,false) AS self_chat,
-                r.name, r.archived_at IS NOT NULL AS archived,
+                r.name, r.announcement, r.cover_jpeg, r.archived_at IS NOT NULL AS archived,
                 m.membership_id, r.last_event_seq, r.last_message_seq, r.min_retained_event_seq,
                 COALESCE(rd.last_read_message_seq,0) AS last_read,
                 (SELECT count(*) FROM messages msg WHERE msg.room_id = r.room_id
@@ -115,10 +118,17 @@ impl Summary {
             },
             self_chat: self.self_chat,
             name: self.name,
+            announcement: (!self.direct).then_some(RoomAnnouncement {
+                text: self.announcement,
+            }),
+            cover: (!self.direct).then_some(RoomCover {
+                jpeg: self.cover_jpeg,
+            }),
             membership_id: self.membership_id,
             head_event_seq: Seq(self.last_event_seq),
             head_message_seq: Seq(self.last_message_seq),
             archived: self.archived,
+            everyone_mentions: !self.direct,
             read_state: ReadState {
                 room_id: self.room_id,
                 membership_id: self.membership_id,
@@ -270,6 +280,8 @@ pub async fn set_archived(
     Ok(Some(RoomEventBody::RoomUpdated {
         name: room.name.clone(),
         archived,
+        announcement: None,
+        cover: None,
     }))
 }
 
@@ -294,7 +306,69 @@ pub async fn rename(
     Ok(Some(RoomEventBody::RoomUpdated {
         name: name.into(),
         archived: room.archived,
+        announcement: None,
+        cover: None,
     }))
+}
+
+pub async fn set_announcement(
+    db: &mut PgConnection,
+    room: &Room,
+    owner: bool,
+    text: Option<&str>,
+) -> Result<Option<RoomEventBody>, ApiError> {
+    if room.direct || !owner {
+        return Err(ApiError(Code::Forbidden));
+    }
+    let text = normalize_announcement(text).map_err(ApiError)?;
+    let updated = sqlx::query(
+        "UPDATE rooms SET announcement=$2 WHERE room_id=$1 AND announcement IS DISTINCT FROM $2",
+    )
+    .bind(room.room_id)
+    .bind(text)
+    .execute(db)
+    .await?;
+    Ok(
+        (updated.rows_affected() > 0).then(|| RoomEventBody::RoomUpdated {
+            name: room.name.clone(),
+            archived: room.archived,
+            announcement: Some(RoomAnnouncement {
+                text: text.map(str::to_owned),
+            }),
+            cover: None,
+        }),
+    )
+}
+
+pub async fn set_cover(
+    db: &mut PgConnection,
+    room: &Room,
+    owner: bool,
+    jpeg: Option<&str>,
+) -> Result<Option<RoomEventBody>, ApiError> {
+    if room.direct || !owner {
+        return Err(ApiError(Code::Forbidden));
+    }
+    if let Some(jpeg) = jpeg {
+        directory::validate_avatar_jpeg(jpeg)?;
+    }
+    let updated = sqlx::query(
+        "UPDATE rooms SET cover_jpeg=$2 WHERE room_id=$1 AND cover_jpeg IS DISTINCT FROM $2",
+    )
+    .bind(room.room_id)
+    .bind(jpeg)
+    .execute(db)
+    .await?;
+    Ok(
+        (updated.rows_affected() > 0).then(|| RoomEventBody::RoomUpdated {
+            name: room.name.clone(),
+            archived: room.archived,
+            announcement: None,
+            cover: Some(RoomCover {
+                jpeg: jpeg.map(str::to_owned),
+            }),
+        }),
+    )
 }
 
 pub async fn membership(

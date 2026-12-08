@@ -26,10 +26,25 @@ pub const RENEW_PATH: &str = "/api/v1/auth/renew";
 pub const SESSION_PATH: &str = "/api/v1/auth/session";
 pub const ROOMS_PATH: &str = "/api/v1/rooms";
 pub const WS_PATH: &str = "/api/v1/ws";
+pub const EMOJI_PATH: &str = "/api/v1/emoji";
+pub const CUSTOM_EMOJI_MAX_BYTES: usize = 256 * 1024;
 pub const FRAME_LIMIT: usize = 256 * 1024;
 pub const SESSION_ENDED: u16 = 4401;
 pub const CONNECTION_REPLACED: u16 = 4409;
 pub const RESYNC_REQUIRED: u16 = 4410;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomEmoji {
+    pub name: String,
+    pub media_type: String,
+}
+
+pub fn valid_custom_emoji_name(name: &str) -> bool {
+    (2..=24).contains(&name.len())
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct Discovery {
@@ -106,14 +121,30 @@ pub struct RoomSummary {
     #[serde(default)]
     pub self_chat: bool,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub announcement: Option<RoomAnnouncement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<RoomCover>,
     pub membership_id: Uuid,
     pub head_event_seq: Seq,
     pub head_message_seq: Seq,
     pub archived: bool,
+    #[serde(default)]
+    pub everyone_mentions: bool,
     pub read_state: ReadState,
     pub unread_count: u64,
     #[serde(default)]
     pub member_reads: Option<Vec<MemberReadCursor>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomAnnouncement {
+    pub text: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomCover {
+    pub jpeg: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

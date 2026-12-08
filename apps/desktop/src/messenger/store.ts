@@ -12,7 +12,7 @@ import {
 } from './bridge'
 import { nativeChat, trackedCommand, type TrackedCommand } from './nativeChat'
 import type { DirectoryMember } from './MemberDirectory'
-import { attachmentLimit, discardAttachment, maxAttachmentSize, uploadAttachment, type DraftAttachment } from './attachmentTransfer'
+import { attachmentLimit, discardAttachment, isGif, maxAttachmentSize, uploadAttachment, type DraftAttachment } from './attachmentTransfer'
 
 const priority = { pending: 0, unknown: 1, failed: 2, sent: 3 }
 function merge(current: Message[], incoming: Message[]) {
@@ -71,13 +71,14 @@ type Store = {
   replies: Record<string, Message | undefined>
   historical: boolean
   highlight: { id: string; focus?: boolean; searchTerm?: string } | null
+  bottomTarget: { messageId: string; waitForAttachments?: boolean } | null
   changes: Record<string, number>
   initialize: () => Promise<void>
   select: (id: string, peer?: Extract<PeerSelection, { phase: 'room' }> | null, reload?: boolean) => Promise<void>
   selectPeer: (member: DirectoryMember, cachedRoomId?: string) => Promise<void>
   draftDirect: (peerId: string, text: string) => void
   sendDirect: (peerId: string) => Promise<void>
-  addAttachments: (key: string, files: File[]) => void
+  addAttachments: (key: string, files: File[], fromClipboard?: boolean) => void
   removeAttachment: (key: string, id: string) => void
   sendAttachments: (key: string, roomId: string, text: string) => Promise<void>
   loadOlder: () => Promise<void>
@@ -143,7 +144,7 @@ let readThrough: { roomId: string; sequence: bigint } | null = null
 function resetTimeline() {
   return {
     members: [], rows: [], before: null, after: null, loading: false, loadingOlder: false,
-    error: '', firstIndex: 1000000, historical: false, highlight: null, changes: {},
+    error: '', firstIndex: 1000000, historical: false, highlight: null, bottomTarget: null, changes: {},
   }
 }
 
@@ -204,6 +205,7 @@ export const useChat = create<Store>((set, get) => ({
   loading: false,
   loadingOlder: false,
   generation: 0,
+  bottomTarget: null,
   firstIndex: 1000000,
   online: false,
   onlineUsers: new Set(),
@@ -245,20 +247,27 @@ export const useChat = create<Store>((set, get) => ({
     const nextRooms = serverRooms.map((room): Room => {
       const old = oldRooms.get(room.roomId)
       const selfChat = Boolean(room.selfChat)
-      const readers = room.memberReads
+      const { membershipId, lastReadMessageSeq } = room.readState
+      // The server returns the current user's read cursor in the ACK, and broadcasts it to peers only.
+      const readers = room.memberReads?.map((reader) => reader.userId === user?.id && reader.membershipId === membershipId
+        && BigInt(reader.lastReadMessageSeq) < BigInt(lastReadMessageSeq)
+        ? { ...reader, lastReadMessageSeq } : reader) ?? room.memberReads
       const sameReads = old?.memberReads === readers || (old?.memberReads?.length === readers?.length
         && readers?.every((reader, index) => {
           const previous = old?.memberReads?.[index]
-          return previous?.membershipId === reader.membershipId
+          return previous?.membershipId === reader.membershipId && previous.userId === reader.userId
             && previous.lastReadMessageSeq === reader.lastReadMessageSeq
         }))
       if (old?.name === room.name && old.kind === room.kind && old.archived === room.archived
-        && old.selfChat === selfChat && sameReads
-        && old.headMessageSeq === room.headMessageSeq && old.lastReadMessageSeq === room.readState.lastReadMessageSeq) return old
+        && old.selfChat === selfChat && sameReads && old.announcement?.text === room.announcement?.text
+        && old.cover?.jpeg === room.cover?.jpeg
+        && old.everyoneMentions === room.everyoneMentions
+        && old.headMessageSeq === room.headMessageSeq && old.lastReadMessageSeq === lastReadMessageSeq) return old
       return {
         id: room.roomId, name: room.name, description: selfChat ? '개인 메모' : room.kind === 'direct' ? '개인 대화' : '그룹 대화',
-        memberCount: 0, kind: room.kind, selfChat, archived: room.archived,
-        headMessageSeq: room.headMessageSeq, lastReadMessageSeq: room.readState.lastReadMessageSeq, memberReads: readers,
+        memberCount: 0, kind: room.kind, selfChat, archived: room.archived, announcement: room.announcement, cover: room.cover,
+        everyoneMentions: room.everyoneMentions,
+        headMessageSeq: room.headMessageSeq, lastReadMessageSeq, memberReads: sameReads ? old?.memberReads : readers,
       }
     })
     const rooms = nextRooms.length === previous.rooms.length && nextRooms.every((room, index) => room === previous.rooms[index])
@@ -492,20 +501,21 @@ export const useChat = create<Store>((set, get) => ({
       if (current()) setDirectDraft(peerId, { text: draft.text, attempt: command, error: errorMessage(cause) })
     }
   },
-  addAttachments(key, incoming) {
+  addAttachments(key, incoming, fromClipboard) {
     if (!get().native || !key || !incoming.length) return
     const previous = get().attachmentDrafts[key] ?? { files: [] }
     if (previous.sending || previous.attempt) return
     let error = ''
     const files = [...previous.files]
     for (const file of incoming) {
-      const name = file.name.trim() || 'clipboard.png'
+      const gif = isGif(file)
+      const name = file.name.trim() || (gif ? 'clipboard.gif' : 'clipboard.png')
       if (file.size > maxAttachmentSize || new TextEncoder().encode(name).length > 255) {
         error = '첨부는 파일당 1 GiB 미만이며 이름은 255바이트 이하여야 합니다.'
         continue
       }
       if (files.length >= attachmentLimit) { error = '메시지에 파일을 최대 10개 첨부할 수 있습니다.'; break }
-      files.push({ id: crypto.randomUUID(), file, name, progress: 0 })
+      files.push({ id: crypto.randomUUID(), file, name, progress: 0, pastedGif: fromClipboard && gif })
     }
     setAttachments(key, { ...previous, files, error })
   },
@@ -580,8 +590,11 @@ export const useChat = create<Store>((set, get) => ({
       if (peer && selected.directDrafts[peer.userId]?.text === text) setDirectDraft(peer.userId, { text: '' })
       if (peer && selected.peer?.member.userId === peer.userId && !selected.roomId)
         await showPeerRoom(peer, target, true)
-      else if (selected.roomId === target && selected.historical)
-        void selected.select(target, selected.peer?.phase === 'room' ? selected.peer : null)
+      else if (selected.roomId === target && selected.generation === state.generation) {
+        if (selected.historical) void selected.select(target, selected.peer?.phase === 'room' ? selected.peer : null)
+        // The cache can project the attachment after the command receipt arrives.
+        set({ bottomTarget: { messageId: command.data.messageId as string, waitForAttachments: true } })
+      }
     } catch (cause) {
       update({ sending: false, error: errorMessage(cause) })
     }
@@ -684,7 +697,7 @@ export const useChat = create<Store>((set, get) => ({
     if (get().roomId !== roomId || !stillActive()) return false
     const { generation, rows } = get()
     if (rows.some((row) => row.id === id)) {
-      set({ highlight: { id, focus: takeFocus?.(), searchTerm } })
+      set({ highlight: { id, focus: takeFocus?.(), searchTerm }, bottomTarget: null })
       return true
     }
     const target = get().native ? null : await messenger.message(roomId, id)
@@ -706,6 +719,7 @@ export const useChat = create<Store>((set, get) => ({
       loading: false,
       historical: true,
       highlight: { id, focus: takeFocus?.(), searchTerm },
+      bottomTarget: null,
     })
     return true
   },
@@ -721,8 +735,12 @@ export const useChat = create<Store>((set, get) => ({
     )
     const state = get()
     if (state.roomId === roomId) {
-      if (state.historical) void state.select(roomId, state.peer?.phase === 'room' ? state.peer : null)
-      else set({ rows: merge(state.rows, [pending]) })
+      if (state.historical && state.generation === stateBeforeSend.generation)
+        void state.select(roomId, state.peer?.phase === 'room' ? state.peer : null)
+      if (!get().historical) {
+        set({ rows: merge(get().rows, [pending]),
+          ...(state.generation === stateBeforeSend.generation ? { bottomTarget: { messageId: pending.id } } : {}) })
+      }
     }
     if (state.drafts[roomId] === text) state.draft(roomId, '')
     if (state.replies[roomId] === target) state.reply(roomId)

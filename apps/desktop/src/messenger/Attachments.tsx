@@ -1,31 +1,36 @@
-import { memo, useEffect, useRef, useState } from 'react'
-import { Download, FileText, X } from 'lucide-react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { Download, FileText, FolderOpen, Play, Video, X } from 'lucide-react'
 import { ContextMenu, MenuItem, useContextMenu } from '../ContextMenu'
 import { IconButton } from '../ui'
 import { errorMessage, type Message } from './bridge'
 import {
-  fileSize, isPreviewImage, loadAttachmentPreview, maxPreviewSize, saveAttachment,
+  downloadWithProgress, fileSize, hasDownloadedAttachment, isGif, isPreviewImage, loadAttachmentPreview,
+  maxPreviewSize, openDownloadedAttachment, playableVideoType, useAttachmentDownloads,
   type DraftAttachment, type MessageAttachment,
 } from './attachmentTransfer'
 import { useChat } from './store'
+import { useAttachmentViewer } from './AttachmentViewer'
 
 function DraftPreview({ file, name }: { file: File; name: string }) {
   const [preview, setPreview] = useState('')
   useEffect(() => {
-    if (!isPreviewImage(file.type) || file.size > maxPreviewSize) return
-    const url = URL.createObjectURL(file)
+    if ((!isPreviewImage(file.type) && !isGif(file)) || file.size > maxPreviewSize) return
+    const url = URL.createObjectURL(isGif(file) && file.type !== 'image/gif'
+      ? file.slice(0, file.size, 'image/gif') : file)
     setPreview(url)
     return () => URL.revokeObjectURL(url)
   }, [file])
   return preview ? <img src={preview} alt={name} /> : <FileText aria-hidden="true" size={20} />
 }
 
-export function AttachmentDraftList({ files, sending, locked, remove }: {
-  files: DraftAttachment[]; sending: boolean; locked: boolean; remove: (id: string) => void
+export function AttachmentDraftList({ files, sending, locked, failed, remove }: {
+  files: DraftAttachment[]; sending: boolean; locked: boolean; failed: boolean; remove: (id: string) => void
 }) {
   return <ul className="attachment-list" aria-label="첨부할 파일">
     {files.map((item) => <li key={item.id} className="attachment draft-attachment">
-      <DraftPreview file={item.file} name={item.name} />
+      <span className="attachment-draft-preview" data-dimmed={item.pastedGif && !failed && !item.uploaded || undefined}>
+        <DraftPreview file={item.file} name={item.name} />
+      </span>
       <div className="attachment-info">
         <b title={item.name}>{item.name}</b>
         <small>{fileSize(item.file.size)}{item.uploaded && ' · 업로드 완료'}</small>
@@ -36,78 +41,125 @@ export function AttachmentDraftList({ files, sending, locked, remove }: {
   </ul>
 }
 
-function AttachmentCard({ roomId, messageId, file }: { roomId: string; messageId: string; file: MessageAttachment }) {
+function AttachmentCard({ roomId, messageId, file, visual }: {
+  roomId: string; messageId: string; file: MessageAttachment; visual: boolean
+}) {
   const online = useChat((state) => state.online)
+  const userId = useChat((state) => state.user?.id)
+  const openViewer = useAttachmentViewer()
   const size = Number(file.sizeBytes)
-  const canPreview = size <= maxPreviewSize && isPreviewImage(file.mediaType)
-  const [preview, setPreview] = useState('')
-  const [loadingPreview, setLoadingPreview] = useState(false)
+  const image = isPreviewImage(file.mediaType)
+  const videoMime = playableVideoType(file)
+  const video = Boolean(videoMime)
+  const canPreview = size <= maxPreviewSize && (image || video)
+  const [preview, setPreview] = useState<{ url: string; blob: Blob }>()
   const [previewError, setPreviewError] = useState(false)
   const [attempt, setAttempt] = useState(0)
-  const [downloading, setDownloading] = useState(false)
-  const [received, setReceived] = useState(0)
+  const [downloaded, setDownloaded] = useState(false)
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>()
   const menu = useContextMenu<null>()
   const downloadButton = useRef<HTMLButtonElement>(null)
-  const image = isPreviewImage(file.mediaType)
   const { attachmentId, mediaType } = file
+  const reference = useMemo(() => ({ roomId, messageId, attachmentId }), [roomId, messageId, attachmentId])
+  const downloadKey = userId + ':' + roomId + ':' + messageId + ':' + attachmentId
+  const received = useAttachmentDownloads((state) => state[downloadKey])
+  const downloading = received !== undefined
+
+  useEffect(() => {
+    if (downloading) return
+    let current = true
+    const check = () => void hasDownloadedAttachment(reference).then((saved) => {
+      if (current) setDownloaded(saved)
+    }).catch(() => {})
+    check()
+    window.addEventListener('focus', check)
+    return () => { current = false; window.removeEventListener('focus', check) }
+  }, [downloading, reference, userId])
+
   useEffect(() => {
     if (!online || !canPreview) return
     let active = true
     let url = ''
-    setLoadingPreview(true)
-    setPreview('')
+    setPreview(undefined)
     setPreviewError(false)
-    void loadAttachmentPreview({ roomId, messageId, attachmentId }).then((bytes) => {
+    void loadAttachmentPreview(reference).then((bytes) => {
       if (!active) return
-      url = URL.createObjectURL(new Blob([bytes], { type: mediaType }))
-      setPreview(url)
+      const blob = new Blob([bytes], { type: videoMime ?? mediaType })
+      url = URL.createObjectURL(blob)
+      setPreview({ url, blob })
     }).catch(() => { if (active) setPreviewError(true) })
-      .finally(() => { if (active) setLoadingPreview(false) })
     return () => { active = false; if (url) URL.revokeObjectURL(url) }
-  }, [roomId, messageId, attachmentId, mediaType, canPreview, online, attempt])
+  }, [reference, mediaType, videoMime, canPreview, online, attempt])
 
-  async function download() {
-    if (!online || downloading) return
-    setDownloading(true)
+  async function fileAction() {
+    if (downloading || (!downloaded && !online)) return
     setFeedback(undefined)
-    setReceived(0)
     try {
-      const name = await saveAttachment({ roomId, messageId, attachmentId }, setReceived)
-      setFeedback({ text: '다운로드 폴더에 저장했습니다. ' + name })
+      if (downloaded) {
+        if (await openDownloadedAttachment(reference)) return
+        setDownloaded(false)
+        setFeedback({ text: '파일을 찾을 수 없습니다. 다시 다운로드해 주세요.', error: true })
+      } else {
+        const name = await downloadWithProgress(downloadKey, reference)
+        if (!name) return
+        setDownloaded(true)
+        setFeedback({ text: '다운로드 폴더에 저장했습니다. ' + name })
+      }
     } catch (cause) { setFeedback({ text: errorMessage(cause), error: true }) }
-    finally { setDownloading(false) }
   }
 
-  return <li className="attachment posted-attachment"
+  function showMedia() {
+    openViewer({ name: file.name, size, video, cached: previewError ? undefined : preview?.blob, reference })
+  }
+
+  const fileActionLabel = downloaded ? '파일 열기' : '다운로드'
+  const fileActionDisabled = downloading || (!downloaded && !online)
+  const ActionIcon = downloaded ? FolderOpen : Download
+  const action = <IconButton ref={downloadButton} className={visual ? 'icon media-file-action' : 'icon'}
+    label={file.name + ' ' + fileActionLabel} disabled={fileActionDisabled}
+    onClick={() => void fileAction()}><ActionIcon size={16} /></IconButton>
+  return <li className={'attachment posted-attachment' + (visual ? ' attachment-visual' : '')}
     onContextMenu={(event) => menu.open(event, null, downloadButton.current ?? event.currentTarget)}
     onKeyDown={(event) => menu.open(event, null, downloadButton.current ?? event.currentTarget)}>
-    {canPreview && online && preview && !previewError && <img src={preview} alt={file.name} onError={() => setPreviewError(true)} />}
-    <div className="attachment-file">
+    {image && canPreview && <div className="attachment-preview">
+      {!online ? <small>연결 후 미리보기를 볼 수 있습니다.</small>
+        : previewError ? <button type="button" className="subtle" onClick={() => setAttempt(attempt + 1)}>미리보기 다시 시도</button>
+        : preview ? <button type="button" className="attachment-image-button" aria-label={file.name + ' 확대'} onClick={showMedia}>
+          <img src={preview.url} alt={file.name} onError={() => setPreviewError(true)} />
+        </button>
+        : <small>이미지 불러오는 중…</small>}
+    </div>}
+    {video && <div className="attachment-preview attachment-video-preview">
+      {preview && online && !previewError ? <video src={preview.url} preload="auto" muted playsInline aria-hidden="true"
+        onError={() => setPreviewError(true)} /> : <Video size={30} aria-hidden="true" />}
+      <button type="button" className="media-play" aria-label={file.name + ' 영상 재생'} disabled={!online} onClick={showMedia}>
+        <Play size={19} aria-hidden="true" />
+      </button>
+    </div>}
+    {visual ? action : <div className="attachment-file">
       <FileText aria-hidden="true" size={19} />
       <div className="attachment-info">
         <b title={file.name}>{file.name}</b>
         <small>{fileSize(size)}</small>
       </div>
-      <IconButton ref={downloadButton} label={file.name + ' 다운로드'} disabled={!online || downloading}
-        onClick={() => void download()}><Download size={16} /></IconButton>
-    </div>
-    {canPreview && online && loadingPreview && <small>이미지 불러오는 중…</small>}
-    {canPreview && online && previewError && <button type="button" className="subtle" onClick={() => setAttempt(attempt + 1)}>미리보기 다시 시도</button>}
+      {action}
+    </div>}
     {downloading && <progress aria-label={file.name + ' 다운로드 진행률'} value={received} max={size || 1} />}
     {feedback && <small role={feedback.error ? 'alert' : 'status'} className={feedback.error ? 'error' : 'muted'}>{feedback.text}</small>}
     {menu.target && <ContextMenu key={menu.target.version} anchor={menu.target.anchor} label={image ? '이미지 메뉴' : '파일 메뉴'}
       close={menu.close}>
-      {(dismiss) => <MenuItem disabled={!online || downloading} onClick={() => { dismiss(true); void download() }}>
-        <Download size={15} />{image ? '이미지 저장' : '다운로드'}
+      {(dismiss) => <MenuItem disabled={fileActionDisabled} onClick={() => { dismiss(true); void fileAction() }}>
+        <ActionIcon size={15} />{image && !downloaded ? '이미지 저장' : fileActionLabel}
       </MenuItem>}
     </ContextMenu>}
   </li>
 }
 
-export const MessageAttachments = memo(function MessageAttachments({ message }: { message: Message }) {
-  if (!message.attachments?.length) return null
+export const MessageAttachments = memo(function MessageAttachments({ message, files = message.attachments, visual = false }: {
+  message: Message; files?: MessageAttachment[]; visual?: boolean
+}) {
+  if (!files?.length) return null
   return <ul className="attachment-list" aria-label="메시지 첨부파일">
-    {message.attachments.map((file) => <AttachmentCard key={file.attachmentId} roomId={message.roomId} messageId={message.id} file={file} />)}
+    {files.map((file) => <AttachmentCard key={file.attachmentId} roomId={message.roomId} messageId={message.id} file={file} visual={visual} />)}
   </ul>
 })

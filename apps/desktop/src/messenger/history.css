@@ -3,7 +3,7 @@
   gap: 12px;
   max-height: 70vh;
   overflow-y: auto;
-  padding-right: 4px;
+  padding: 4px;
 }
 
 .history-form label,

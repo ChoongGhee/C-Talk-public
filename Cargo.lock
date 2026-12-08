@@ -863,7 +863,7 @@ dependencies = [
 
 [[package]]
 name = "ctalk-client"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "ctalk-protocol",
@@ -891,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "ctalk-desktop"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "ctalk-client",
  "ctalk-protocol",
@@ -904,18 +904,18 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
- "tauri-winrt-notification",
  "tempfile",
  "time",
  "tokio",
  "uuid",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
  "winreg",
 ]
 
 [[package]]
 name = "ctalk-install"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "ctalk-client",
  "serde_json",
@@ -926,7 +926,7 @@ dependencies = [
 
 [[package]]
 name = "ctalk-protocol"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "serde",
  "uuid",
@@ -934,7 +934,7 @@ dependencies = [
 
 [[package]]
 name = "ctalk-server"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "argon2",
  "axum",
@@ -970,7 +970,7 @@ dependencies = [
 
 [[package]]
 name = "ctalk-test-server"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "axum",
  "axum-server",
@@ -2694,7 +2694,7 @@ dependencies = [
 
 [[package]]
 name = "messenger-core"
-version = "0.3.6"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",

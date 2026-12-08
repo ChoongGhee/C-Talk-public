@@ -101,6 +101,12 @@ fn inventory(tx: &Transaction<'_>, known_epoch: Seq, incoming: &Rooms) -> Result
                 if old.head_event_seq > view.head_event_seq {
                     view.name = old.name;
                     view.archived = old.archived;
+                    if old.announcement.is_some() {
+                        view.announcement = old.announcement;
+                    }
+                    if old.cover.is_some() {
+                        view.cover = old.cover;
+                    }
                     view.head_event_seq = old.head_event_seq;
                 }
                 view.head_message_seq = view.head_message_seq.max(old.head_message_seq);
@@ -159,6 +165,7 @@ fn save_message(tx: &Transaction<'_>, room: Uuid, message: &MessageView) -> Resu
     if message.room_id != room
         || message.message_seq.0 <= 0
         || (message.kind == MessageKind::Poll) != message.poll.is_some()
+        || message.poll.as_ref().is_some_and(|poll| poll.anonymous && !poll.votes.is_empty())
         || (message.kind == MessageKind::Deleted
             && (message.text.is_some()
                 || !message.attachments.is_empty()
@@ -326,14 +333,52 @@ fn apply_events(
         }
         project(tx, &mut summary, event, owner)?;
         if live {
-            if let RoomEventBody::MessageCreated { message } = &event.payload {
-                if !message.system
-                    && message.imported_byline.is_none()
-                    && message.sender_id != owner
-                    && message.message_seq > summary.read_state.last_read_message_seq
+            match &event.payload {
+                RoomEventBody::MessageCreated { message }
+                    if !message.system
+                        && message.imported_byline.is_none()
+                        && message.sender_id != owner
+                        && message.message_seq > summary.read_state.last_read_message_seq =>
                 {
                     applied.notices.push(notice(tx, message, owner)?);
                 }
+                RoomEventBody::ReactionChanged {
+                    message_id,
+                    user_id,
+                    active: true,
+                    target_author_id,
+                    ..
+                } if *user_id != owner => {
+                    let message = get_message(tx, id, *message_id)?;
+                    let author = target_author_id.or_else(|| {
+                        message
+                            .as_ref()
+                            .filter(|message| {
+                                !message.system
+                                    && message.imported_byline.is_none()
+                                    && message.kind != MessageKind::Deleted
+                            })
+                            .map(|message| message.sender_id)
+                    });
+                    if author == Some(owner) {
+                        applied.notices.push(NoticeDraft {
+                            message_id: *message_id,
+                            message_seq: None,
+                            kind: NoticeKind::Reaction,
+                            sender: notice_sender(tx, id, *user_id)?,
+                            excerpt: message
+                                .and_then(|message| {
+                                    message.text.or_else(|| message.poll.map(|poll| poll.title))
+                                })
+                                .as_deref()
+                                .unwrap_or("내 메시지")
+                                .chars()
+                                .take(120)
+                                .collect(),
+                        });
+                    }
+                }
+                _ => {}
             }
         }
         super::pending::apply_event(tx, event)?;
@@ -364,7 +409,7 @@ fn notice(tx: &Transaction<'_>, message: &MessageView, owner: Uuid) -> Result<No
     let kind = if message
         .mentions
         .iter()
-        .any(|mention| mention.user_id == owner)
+        .any(|mention| mention.user_id == owner || mention.user_id.is_nil())
     {
         NoticeKind::Mention
     } else if let Some(id) = message.reply_to_message_id {
@@ -381,14 +426,6 @@ fn notice(tx: &Transaction<'_>, message: &MessageView, owner: Uuid) -> Result<No
     } else {
         NoticeKind::Message
     };
-    let sender: Option<String> = tx
-        .query_row(
-            "SELECT users.display_name FROM users JOIN room_members USING(user_id)
-         WHERE room_members.room_id=?1 AND users.user_id=?2",
-            (message.room_id.to_string(), message.sender_id.to_string()),
-            |row| row.get(0),
-        )
-        .optional()?;
     let excerpt = message
         .text
         .as_deref()
@@ -396,10 +433,23 @@ fn notice(tx: &Transaction<'_>, message: &MessageView, owner: Uuid) -> Result<No
         .unwrap_or_default();
     Ok(NoticeDraft {
         message_id: message.message_id,
+        message_seq: Some(message.message_seq),
         kind,
-        sender: sender.unwrap_or_else(|| "참여자".into()),
+        sender: notice_sender(tx, message.room_id, message.sender_id)?,
         excerpt: excerpt.chars().take(120).collect(),
     })
+}
+
+fn notice_sender(tx: &Transaction<'_>, room: Uuid, actor: Uuid) -> Result<String> {
+    let sender: Option<String> = tx
+        .query_row(
+            "SELECT users.display_name FROM users JOIN room_members USING(user_id)
+         WHERE room_members.room_id=?1 AND users.user_id=?2",
+            (room.to_string(), actor.to_string()),
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(sender.unwrap_or_else(|| "참여자".into()))
 }
 
 fn project(
@@ -419,9 +469,22 @@ fn project(
             summary.name = name.clone();
             summary.archived = *archived;
         }
-        RoomEventBody::RoomUpdated { name, archived } => {
-            summary.name = name.clone();
-            summary.archived = *archived;
+        RoomEventBody::RoomUpdated {
+            name,
+            archived,
+            announcement,
+            cover,
+        } => {
+            if event.event_seq > summary.head_event_seq {
+                summary.name = name.clone();
+                summary.archived = *archived;
+                if let Some(announcement) = announcement {
+                    summary.announcement = Some(announcement.clone());
+                }
+                if let Some(cover) = cover {
+                    summary.cover = Some(cover.clone());
+                }
+            }
         }
         RoomEventBody::MembersChanged {
             added,
@@ -500,6 +563,7 @@ fn project(
             user_id,
             reaction_id,
             active,
+            ..
         } => {
             if let Some(mut message) = get_message(tx, room, *message_id)? {
                 if message.kind == MessageKind::Deleted {
@@ -533,7 +597,7 @@ fn project(
         } => {
             if let Some(mut message) = get_message(tx, room, *message_id)? {
                 let poll = message.poll.as_mut().ok_or(StoreError::Invalid)?;
-                if poll.closed_event_seq.is_some() {
+                if poll.closed_event_seq.is_some() || poll.anonymous {
                     return Err(StoreError::Invalid);
                 }
                 poll.votes.retain(|vote| vote.user_id != *user_id);

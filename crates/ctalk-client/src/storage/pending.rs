@@ -161,6 +161,13 @@ pub(super) fn apply_event(tx: &Transaction<'_>, event: &ctalk_protocol::RoomEven
                 event.room_id.to_string()
             ],
         )?;
+    } else if event.payload.is_anonymous_poll_update() {
+        // Only this device's authenticated ACK can link one of its commands to the public result.
+        tx.execute(
+            "DELETE FROM pending_messages WHERE room_id=?1 AND state='sent'
+             AND json_extract(receipt,'$.eventId')=?2",
+            params![event.room_id.to_string(), event.event_id.to_string()],
+        )?;
     }
     Ok(())
 }

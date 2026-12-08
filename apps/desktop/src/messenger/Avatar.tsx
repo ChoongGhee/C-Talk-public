@@ -5,6 +5,33 @@ import { useChat } from './store'
 
 export const AvatarPhotos = createContext<ReadonlyMap<string, string>>(new Map())
 export const avatarJpegPrefix = 'data:image/jpeg;base64,'
+
+export async function avatarThumbnail(file: File, label = '프로필 사진') {
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 10 * 1024 * 1024) {
+    throw new Error('10 MB 이하의 JPG, PNG 또는 WebP 이미지를 선택하세요.')
+  }
+  const bitmap = await createImageBitmap(file).catch(() => { throw new Error('이미지 파일을 읽을 수 없습니다.') })
+  try {
+    const canvas = document.createElement('canvas')
+    const size = 96
+    canvas.width = canvas.height = size
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error(`${label}을 준비할 수 없습니다.`)
+    const side = Math.min(bitmap.width, bitmap.height)
+    context.fillStyle = '#ffffff'
+    context.fillRect(0, 0, size, size)
+    context.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, size, size)
+    for (const quality of [0.85, 0.7, 0.55, 0.4]) {
+      const url = canvas.toDataURL('image/jpeg', quality)
+      if (url.startsWith(avatarJpegPrefix) && url.length - avatarJpegPrefix.length <= 6144) {
+        return url.slice(avatarJpegPrefix.length)
+      }
+    }
+    throw new Error(`${label}으로 변환할 수 없습니다.`)
+  } finally {
+    bitmap.close()
+  }
+}
 const presenceLabels = {
   online: '온라인',
   away: '자리 비움',

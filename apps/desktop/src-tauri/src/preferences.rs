@@ -7,6 +7,7 @@ use std::{
     fs, io,
     path::PathBuf,
     sync::Mutex,
+    time::SystemTime,
 };
 use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
@@ -21,6 +22,7 @@ pub(super) struct Options {
     pub unread_badge: bool,
     pub desktop_notifications: bool,
     pub notification_sound: bool,
+    pub reaction_notifications: bool,
 }
 
 impl Default for Options {
@@ -31,6 +33,7 @@ impl Default for Options {
             unread_badge: true,
             desktop_notifications: true,
             notification_sound: true,
+            reaction_notifications: true,
         }
     }
 }
@@ -40,6 +43,44 @@ impl Default for Options {
 struct Saved {
     options: Options,
     muted_rooms: BTreeMap<Uuid, BTreeSet<Uuid>>,
+    room_lists: BTreeMap<Uuid, RoomListPreferences>,
+    download_directory: Option<PathBuf>,
+    downloads: BTreeMap<Uuid, BTreeMap<Uuid, DownloadedAttachment>>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(super) struct DownloadedAttachment {
+    pub room_id: Uuid,
+    pub message_id: Uuid,
+    pub path: PathBuf,
+    pub size: u64,
+    pub modified: SystemTime,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct RoomListPreferences {
+    favorites: BTreeSet<Uuid>,
+    folders: Vec<RoomFolder>,
+    folder_by_room: BTreeMap<Uuid, Uuid>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RoomFolder {
+    id: Uuid,
+    name: String,
+    collapsed: bool,
+}
+
+impl RoomListPreferences {
+    fn valid(&self) -> bool {
+        let mut folders = BTreeSet::new();
+        self.folders.iter().all(|folder| {
+            let name = folder.name.trim();
+            !name.is_empty() && name.encode_utf16().count() <= 40 && folders.insert(folder.id)
+        }) && self.folder_by_room.values().all(|id| folders.contains(id))
+    }
 }
 
 pub(super) struct Preferences {
@@ -82,30 +123,63 @@ impl Preferences {
         self.saved.lock().unwrap().options
     }
 
-    pub fn toast_sound(&self, user: Uuid, room: Uuid) -> Option<bool> {
+    pub(super) fn configured_download_directory(&self) -> Option<PathBuf> {
+        self.saved.lock().unwrap().download_directory.clone()
+    }
+
+    pub(super) fn set_download_directory(&self, directory: Option<PathBuf>) -> io::Result<()> {
+        self.update(|saved| saved.download_directory = directory)
+    }
+
+    pub(super) fn download(&self, account: Uuid, attachment: Uuid) -> Option<DownloadedAttachment> {
+        self.saved.lock().unwrap().downloads.get(&account)?.get(&attachment).cloned()
+    }
+
+    pub(super) fn record_download(&self, account: Uuid, attachment: Uuid, record: DownloadedAttachment) -> io::Result<()> {
+        self.update(|saved| { saved.downloads.entry(account).or_default().insert(attachment, record); })
+    }
+
+    pub fn toast_sound(
+        &self,
+        user: Uuid,
+        room: Uuid,
+        kind: ctalk_client::NoticeKind,
+    ) -> Option<bool> {
         let saved = self.saved.lock().unwrap();
-        (saved.options.desktop_notifications && !is_muted(&saved, user, room))
+        (saved.options.desktop_notifications
+            && !is_muted(&saved, user, room)
+            && (kind != ctalk_client::NoticeKind::Reaction || saved.options.reaction_notifications))
             .then_some(saved.options.notification_sound)
     }
 
-    fn update(&self, options: Option<Options>, room: Option<(Uuid, Uuid, bool)>) -> io::Result<()> {
+    fn update_desktop(
+        &self,
+        options: Option<Options>,
+        room: Option<(Uuid, Uuid, bool)>,
+    ) -> io::Result<()> {
+        self.update(|next| {
+            if let Some(options) = options {
+                next.options = options;
+            }
+            if let Some((user, room, enabled)) = room {
+                if enabled {
+                    if let Some(rooms) = next.muted_rooms.get_mut(&user) {
+                        rooms.remove(&room);
+                        if rooms.is_empty() {
+                            next.muted_rooms.remove(&user);
+                        }
+                    }
+                } else {
+                    next.muted_rooms.entry(user).or_default().insert(room);
+                }
+            }
+        })
+    }
+
+    fn update(&self, edit: impl FnOnce(&mut Saved)) -> io::Result<()> {
         let mut saved = self.saved.lock().unwrap();
         let mut next = saved.clone();
-        if let Some(options) = options {
-            next.options = options;
-        }
-        if let Some((user, room, enabled)) = room {
-            if enabled {
-                if let Some(rooms) = next.muted_rooms.get_mut(&user) {
-                    rooms.remove(&room);
-                    if rooms.is_empty() {
-                        next.muted_rooms.remove(&user);
-                    }
-                }
-            } else {
-                next.muted_rooms.entry(user).or_default().insert(room);
-            }
-        }
+        edit(&mut next);
         let path = self
             .path
             .as_ref()
@@ -167,7 +241,7 @@ pub(super) fn desktop_settings(
     if options.is_some() || room_change.is_some() {
         state
             .preferences
-            .update(options, room_change)
+            .update_desktop(options, room_change)
             .map_err(|_| IpcError {
                 code: "desktop_settings",
                 message: "환경설정을 저장하지 못했습니다.".into(),
@@ -192,9 +266,52 @@ pub(super) fn desktop_settings(
     })
 }
 
+#[tauri::command]
+pub(super) fn room_list_preferences(
+    state: State<'_, Desktop>,
+    account_id: Uuid,
+    change: Option<RoomListPreferences>,
+) -> Result<RoomListPreferences, IpcError> {
+    if !state
+        .manager()?
+        .snapshot()
+        .user
+        .is_some_and(|user| user.user_id == account_id)
+    {
+        return Err(IpcError {
+            code: "room_list_account_changed",
+            message: "현재 계정의 대화방 설정을 확인할 수 없습니다.".into(),
+        });
+    }
+    if let Some(change) = change {
+        if !change.valid() {
+            return Err(IpcError {
+                code: "room_list_invalid",
+                message: "대화방 분류 정보를 확인해 주세요.".into(),
+            });
+        }
+        state
+            .preferences
+            .update(|saved| {
+                saved.room_lists.insert(account_id, change);
+            })
+            .map_err(|_| IpcError {
+                code: "room_list_save_failed",
+                message: "대화방 분류를 저장하지 못했습니다.".into(),
+            })?;
+    }
+    let saved = state.preferences.saved.lock().unwrap();
+    Ok(saved
+        .room_lists
+        .get(&account_id)
+        .cloned()
+        .unwrap_or_default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ctalk_client::NoticeKind;
 
     #[test]
     fn persists_desktop_options_and_isolates_room_mutes_by_user() {
@@ -208,20 +325,65 @@ mod tests {
         let options = Options {
             show_tray: false,
             notification_sound: false,
+            reaction_notifications: false,
             ..Options::default()
         };
         store
-            .update(Some(options), Some((user, muted, false)))
+            .update_desktop(Some(options), Some((user, muted, false)))
             .unwrap();
         let store = Preferences::read(Some(path.clone()));
         assert!(!store.options().show_tray);
-        assert_eq!(store.toast_sound(user, muted), None);
-        assert_eq!(store.toast_sound(user, normal), Some(false));
-        assert_eq!(store.toast_sound(other, muted), Some(false));
-        store.update(None, Some((user, muted, true))).unwrap();
+        assert_eq!(store.toast_sound(user, muted, NoticeKind::Mention), None);
         assert_eq!(
-            Preferences::read(Some(path)).toast_sound(user, muted),
+            store.toast_sound(user, normal, NoticeKind::Message),
             Some(false)
         );
+        assert_eq!(
+            store.toast_sound(other, muted, NoticeKind::Message),
+            Some(false)
+        );
+        assert_eq!(store.toast_sound(user, normal, NoticeKind::Reaction), None);
+        store
+            .update_desktop(None, Some((user, muted, true)))
+            .unwrap();
+        assert_eq!(
+            Preferences::read(Some(path)).toast_sound(user, muted, NoticeKind::Message),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn room_lists_survive_reopening_legacy_settings_and_stay_per_account() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(FILE);
+        fs::write(&path, r#"{"options":{"showTray":false}}"#).unwrap();
+        let store = Preferences::read(Some(path.clone()));
+        let account = Uuid::new_v4();
+        let room = Uuid::new_v4();
+        let folder = Uuid::new_v4();
+        let organization = RoomListPreferences {
+            favorites: BTreeSet::from([room]),
+            folders: vec![RoomFolder {
+                id: folder,
+                name: "업무".into(),
+                collapsed: true,
+            }],
+            folder_by_room: BTreeMap::from([(room, folder)]),
+        };
+        assert!(organization.valid());
+        store
+            .update(|saved| {
+                saved.room_lists.insert(account, organization);
+            })
+            .unwrap();
+
+        let reopened = Preferences::read(Some(path));
+        let saved = reopened.saved.lock().unwrap();
+        assert!(!saved.options.show_tray);
+        let organization = &saved.room_lists[&account];
+        assert!(organization.favorites.contains(&room));
+        assert!(organization.folders[0].collapsed);
+        assert_eq!(organization.folder_by_room[&room], folder);
+        assert!(!saved.room_lists.contains_key(&Uuid::new_v4()));
     }
 }

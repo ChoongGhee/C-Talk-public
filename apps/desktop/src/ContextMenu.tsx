@@ -20,7 +20,7 @@ export function useContextMenu<T>() {
     setTarget({ value, version: ++version.current, anchor: {
       element: event.currentTarget,
       focus,
-      point: 'key' in event ? undefined : { x: event.clientX, y: event.clientY },
+      point: 'key' in event || event.type === 'click' ? undefined : { x: event.clientX, y: event.clientY },
     } })
   }, [])
   return {
@@ -79,7 +79,7 @@ export function ContextMenu({ anchor, label, close, children }: {
     resize.observe(menu)
     resize.observe(anchor.element)
     return () => resize.disconnect()
-  }, [anchor])
+  }, [anchor, label])
 
   useEffect(() => {
     function outside(event: Event) {

@@ -124,6 +124,42 @@ pub struct ServerApiClient {
 }
 
 impl ServerApiClient {
+    pub(crate) async fn own_poll_vote(&self, token: &str, room: Uuid, message: Uuid) -> Result<Option<Uuid>, ClientError> {
+        let path = format!("/api/v1/rooms/{room}/messages/{message}/poll/vote");
+        json(self.http.get(self.url(&path)).bearer_auth(token)).await
+    }
+
+    pub(crate) async fn custom_emoji(&self, token: &str) -> Result<Vec<ctalk_protocol::CustomEmoji>, ClientError> {
+        json(self.http.get(self.url(ctalk_protocol::EMOJI_PATH)).bearer_auth(token)).await
+    }
+
+    pub(crate) async fn register_emoji(&self, token: &str, name: &str, bytes: Vec<u8>) -> Result<ctalk_protocol::CustomEmoji, ClientError> {
+        if bytes.len() > ctalk_protocol::CUSTOM_EMOJI_MAX_BYTES {
+            return Err(ClientError::Remote(ErrorCode::PayloadTooLarge));
+        }
+        let url = self.emoji_url(name)?;
+        json(self.http.put(url).bearer_auth(token).body(bytes)).await
+    }
+
+    pub(crate) async fn emoji_image(&self, token: &str, name: &str) -> Result<Vec<u8>, ClientError> {
+        let mut response = response(self.http.get(self.emoji_url(name)?).bearer_auth(token)).await?.response;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| ClientError::Network)? {
+            if bytes.len() + chunk.len() > ctalk_protocol::CUSTOM_EMOJI_MAX_BYTES {
+                return Err(ClientError::Protocol);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    }
+
+    fn emoji_url(&self, name: &str) -> Result<Url, ClientError> {
+        if !ctalk_protocol::valid_custom_emoji_name(name) {
+            return Err(ClientError::Remote(ErrorCode::InvalidRequest));
+        }
+        Ok(self.url(&format!("{}/{name}", ctalk_protocol::EMOJI_PATH)))
+    }
+
     pub(crate) async fn upload_attachment(
         &self, token: &str, room: Uuid, file: &ctalk_protocol::AttachmentView,
         stream: impl futures_util::Stream<Item = Result<Vec<u8>, std::io::Error>> + Send + 'static,

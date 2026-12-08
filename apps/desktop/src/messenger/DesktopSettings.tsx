@@ -9,6 +9,7 @@ type Options = {
   unreadBadge: boolean
   desktopNotifications: boolean
   notificationSound: boolean
+  reactionNotifications: boolean
 }
 type DesktopPreferences = {
   options: Options
@@ -17,6 +18,7 @@ type DesktopPreferences = {
 }
 
 type SettingsChange = { options?: Options; roomNotifications?: boolean }
+type DownloadDirectory = { path: string; useDefault: boolean }
 
 export function desktopSettings(roomId?: string, change?: SettingsChange) {
   return invoke<DesktopPreferences>('desktop_settings', { roomId, ...change })
@@ -70,6 +72,7 @@ export function DesktopSettings({ roomId }: { roomId?: string }) {
       <h3 id="settings-notifications">알림</h3>
       {toggle('desktopNotifications', '데스크톱 알림 표시')}
       {toggle('notificationSound', '알림 소리 사용', !settings.options.desktopNotifications)}
+      {toggle('reactionNotifications', '내 메시지의 리액션 알림', !settings.options.desktopNotifications)}
       {toggle('unreadBadge', '트레이에 미확인 메시지 표시', !settings.options.showTray)}
       {settings.roomNotifications !== null && <label>
         <input type="checkbox" checked={settings.roomNotifications} disabled={busy}
@@ -77,6 +80,49 @@ export function DesktopSettings({ roomId }: { roomId?: string }) {
         현재 대화방 알림 허용
       </label>}
     </section>}
+    <DownloadFolderSettings />
     {error && <p className="error settings-error" role="alert">{error}</p>}
   </>
+}
+
+function DownloadFolderSettings() {
+  const [saved, setSaved] = useState<DownloadDirectory>()
+  const [path, setPath] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let current = true
+    void invoke<DownloadDirectory>('attachment_download_directory').then((directory) => {
+      if (current) { setSaved(directory); setPath(directory.path) }
+    }).catch((cause) => { if (current) setError(errorMessage(cause)) })
+    return () => { current = false }
+  }, [])
+
+  async function save(change: string) {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const directory = await invoke<DownloadDirectory>('attachment_download_directory', { change })
+      setSaved(directory)
+      setPath(directory.path)
+    } catch (cause) { setError(errorMessage(cause)) }
+    finally { setBusy(false) }
+  }
+
+  return <section className="settings-section desktop-settings" aria-labelledby="settings-downloads">
+    <h3 id="settings-downloads">첨부파일 다운로드</h3>
+    <form className="download-folder-settings" onSubmit={(event) => { event.preventDefault(); void save(path) }}>
+      <label htmlFor="attachment-download-directory">다운로드 폴더</label>
+      <input id="attachment-download-directory" value={path} disabled={!saved || busy}
+        onChange={(event) => setPath(event.target.value)} spellCheck={false} />
+      <div>
+        <button className="primary" disabled={!path.trim() || path.trim() === saved?.path || busy}>경로 저장</button>
+        <button className="secondary" type="button" disabled={!saved || (saved.useDefault && path === saved.path) || busy}
+          onClick={() => void save('')}>기본 폴더 사용</button>
+      </div>
+      {error && <small className="error" role="alert">{error}</small>}
+    </form>
+  </section>
 }

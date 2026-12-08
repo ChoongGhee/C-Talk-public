@@ -217,6 +217,7 @@ impl TestServer {
             .route(PROFILE_AVATAR_PATH, put(messaging::set_avatar))
             .route("/api/v1/commands/{commandId}", get(messaging::lookup))
             .route("/api/v1/rooms/{roomId}/members", get(messaging::members))
+            .route("/api/v1/rooms/{roomId}/messages/{messageId}/poll/vote", get(fixture_sync::own_poll_vote))
             .route(
                 "/api/v1/rooms/{roomId}/messages/search",
                 get(messaging::search),

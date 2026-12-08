@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ClipboardPaste, Copy, Scan, Scissors } from 'lucide-react'
 import { ContextMenu, isMenuKey, MenuItem, type MenuAnchor } from './ContextMenu'
+import { nativeClipboardGif } from './messenger/attachmentTransfer'
 
 type TextField = HTMLInputElement | HTMLTextAreaElement
 type TextTarget = {
@@ -15,10 +16,16 @@ type TextTarget = {
 }
 
 async function readPaste(field: TextField): Promise<string | File> {
+  if (field.dataset.clipboardImages !== undefined) {
+    const native = await nativeClipboardGif()
+    if (native) return native
+  }
   if (field.dataset.clipboardImages !== undefined && navigator.clipboard.read) {
     const content = await navigator.clipboard.read().catch(() => [])
+    const gif = content.find((item) => item.types.includes('image/gif'))
+    if (gif) return new File([await gif.getType('image/gif')], 'clipboard.gif', { type: 'image/gif' })
     for (const item of content) {
-      const type = item.types.find((value) => ['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(value))
+      const type = item.types.find((value) => ['image/png', 'image/jpeg', 'image/webp'].includes(value))
       if (type) return new File([await item.getType(type)], 'clipboard.' + type.split('/')[1], { type })
     }
     const plain = content.find((item) => item.types.includes('text/plain'))

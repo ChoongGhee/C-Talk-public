@@ -415,6 +415,12 @@ async fn append(
         return Err(ApiError(Code::InvalidRequest));
     }
     skip_existing(db, room_id, &mut archive).await?;
+    let custom_emoji: HashSet<String> = if archive.ids.is_empty() {
+        HashSet::new()
+    } else {
+        sqlx::query_scalar("SELECT name FROM custom_emoji")
+            .fetch_all(&mut *db).await?.into_iter().collect()
+    };
     for (batch, entries) in archive.messages.chunks(200).enumerate() {
         let rows: Vec<_> = entries
             .iter()
@@ -468,7 +474,9 @@ async fn append(
             }
             let mut seen = HashSet::new();
             for reaction in &entry.reactions {
-                if archive.ids.is_empty() || !messages::valid_reaction(&reaction.reaction_id) {
+                let valid = reaction.reaction_id.strip_prefix("custom:")
+                    .map_or_else(|| messages::valid_reaction(&reaction.reaction_id), |name| custom_emoji.contains(name));
+                if archive.ids.is_empty() || !valid {
                     continue;
                 }
                 for key in &reaction.author_keys {

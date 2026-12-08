@@ -1,4 +1,6 @@
-use crate::{ErrorBody, MentionView, MessagePage, PollOptionView, ReadState, RoomKind, Seq};
+use crate::{
+    ErrorBody, ErrorCode, MentionView, MessagePage, PollOptionView, ReadState, RoomKind, Seq,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -28,6 +30,10 @@ pub enum CommandBody {
     },
     #[serde(rename = "room.rename")]
     RoomRename { name: String },
+    #[serde(rename = "room.announcement.set")]
+    RoomAnnouncementSet { text: Option<String> },
+    #[serde(rename = "room.cover.set")]
+    RoomCoverSet { jpeg: Option<String> },
     #[serde(rename = "room.leave")]
     RoomLeave {},
     #[serde(rename = "room.archive")]
@@ -68,6 +74,12 @@ pub enum CommandBody {
         title: String,
         options: Vec<PollOptionView>,
     },
+    #[serde(rename = "poll.create.anonymous")]
+    PollCreateAnonymous {
+        message_id: Uuid,
+        title: String,
+        options: Vec<PollOptionView>,
+    },
     #[serde(rename = "poll.vote")]
     PollVote {
         message_id: Uuid,
@@ -78,6 +90,15 @@ pub enum CommandBody {
     #[serde(rename = "read.advance")]
     ReadAdvance { last_read_message_seq: Seq },
 }
+
+
+pub fn normalize_announcement(text: Option<&str>) -> Result<Option<&str>, ErrorCode> {
+    let text = text.map(str::trim);
+    if text.is_some_and(|value| value.is_empty() || value.len() > 4096 || value.contains('\0')) {
+        return Err(ErrorCode::InvalidRequest);
+    }
+    Ok(text)
+}
 impl CommandBody {
     pub fn message_id(&self) -> Option<Uuid> {
         match self {
@@ -87,6 +108,7 @@ impl CommandBody {
             | Self::MessageDelete { message_id }
             | Self::ReactionSet { message_id, .. }
             | Self::PollCreate { message_id, .. }
+            | Self::PollCreateAnonymous { message_id, .. }
             | Self::PollVote { message_id, .. }
             | Self::PollClose { message_id } => Some(*message_id),
             _ => None,

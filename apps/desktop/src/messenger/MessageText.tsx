@@ -1,9 +1,11 @@
 import { useState, type MouseEvent, type ReactNode } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import type { Message } from './bridge'
+import { everyoneMentionId, type Message } from './bridge'
 import { searchMatches } from './searchMatches'
+import { CustomEmojiGlyph, customEmojiName, customEmojiToken } from './customEmoji'
 
 const opening = new Map([[')', '('], [']', '['], ['}', '{']])
+const httpLink = String.raw`\bhttps?:\/\/[^\s<>"'“”‘’]+`
 
 function linkEnd(candidate: string) {
   let end = candidate.length
@@ -20,6 +22,13 @@ function linkEnd(candidate: string) {
     end -= 1
   }
   return end
+}
+
+export function firstMessageLink(text: string) {
+  for (const match of text.matchAll(new RegExp(httpLink, 'giu'))) {
+    try { return new URL(match[0].slice(0, linkEnd(match[0]))).href }
+    catch { /* Continue to the next well-formed link. */ }
+  }
 }
 
 function searchRenderer(text: string, query?: string) {
@@ -51,12 +60,21 @@ function links(text: string, base: number, render: ReturnType<typeof searchRende
   open: (event: MouseEvent<HTMLAnchorElement>, url: string) => void) {
   const parts = []
   let offset = 0
-  for (const match of text.matchAll(/\bhttps?:\/\/[^\s<>"'“”‘’]+/giu)) {
+  for (const match of text.matchAll(new RegExp('(' + httpLink + String.raw`)|:ctalk\/([a-z0-9][a-z0-9_-]{1,23}):`, 'giu'))) {
+    const start = match.index
+    if (match[2] && customEmojiName.test(match[2]) && match[0] === customEmojiToken(match[2])) {
+      const end = start + match[0].length
+      parts.push(render(base + offset, base + start))
+      const fallback = render(base + start, base + end)
+      const glyph = <CustomEmojiGlyph key={match[0] + start} name={match[2]} fallback={fallback} />
+      parts.push(typeof fallback === 'string' ? glyph : <mark key={start} className="search-match">{glyph}</mark>)
+      offset = end
+      continue
+    }
     const label = match[0].slice(0, linkEnd(match[0]))
     let url: URL
     try { url = new URL(label) }
     catch { continue }
-    const start = match.index
     parts.push(render(base + offset, base + start), (
       <a key={start} href={url.href} onClick={(event) => open(event, url.href)}
         onAuxClick={(event) => { if (event.button === 1) open(event, url.href) }}>
@@ -86,7 +104,7 @@ export function MessageText({ message, userId, searchTerm }: { message: Message;
         const before = links(prefix, base, render, open)
         const start = base + prefix.length
         base = start + chars.slice(mention.start, mention.end).join('').length
-        const mine = mention.userId === userId
+        const mine = mention.userId === userId || (mention.userId === everyoneMentionId && message.senderId !== userId)
         offset = mention.end
         return <span key={mention.start}>
           {before}

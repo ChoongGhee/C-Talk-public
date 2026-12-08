@@ -12,7 +12,8 @@ export type RoomPreview = {
   latestMessage: { createdAt: string; kind: 'text' | 'poll' | 'deleted'; text: string | null } | null
 }
 
-type Poll = { title: string; options: { optionId: string; label: string }[]; votes: { userId: string; optionId: string }[]; closedEventSeq: string | null }
+type Poll = { title: string; options: { optionId: string; label: string }[]; votes: { userId: string; optionId: string }[]
+  anonymous?: boolean; counts?: Record<string, number>; closedEventSeq: string | null }
 type ServerMessage = {
   messageId: string; messageSeq: string; roomId: string; senderId: string
   kind: 'text' | 'poll' | 'deleted'; text: string | null; createdAt: string; editedAt: string | null
@@ -133,6 +134,7 @@ async function submitInteraction(roomId: string, id: string, kind: InteractionKi
       const message = reaction ? '반응을 변경하지 못했습니다.' : '투표를 변경하지 못했습니다.'
       throw new Error(message + (receipt.error ? ' ' + receipt.error.code : ''))
     }
+    return reaction ? command.data.active === true : undefined
   } finally {
     interactionsInFlight.delete(key)
   }
@@ -142,10 +144,11 @@ export const nativeChat = {
   command: sendCommand,
   track: (command: TrackedCommand, retry: boolean) =>
     loggedInvoke<Receipt | null>('native_tracked_command', { command, retry }),
-  pendingPoll: async (roomId: string, title: string, labels: string[]) => {
+  pendingPoll: async (roomId: string, title: string, labels: string[], anonymous: boolean) => {
     const entries = await invoke<Pending[]>('native_pending', { roomId })
     return entries.find(({ command, delivery }) => {
-      if (delivery === 'failed' || command.kind !== 'poll.create' || command.data.title !== title) return false
+      if (delivery === 'failed' || command.kind !== (anonymous ? 'poll.create.anonymous' : 'poll.create')
+        || command.data.title !== title) return false
       const options = command.data.options as Poll['options']
       return options.length === labels.length && options.every(({ label }, index) => label === labels[index])
     })?.command
@@ -205,12 +208,20 @@ export const nativeChat = {
     const poll = found?.poll
     if (!poll) throw { message: '투표 정보를 불러올 수 없습니다.' }
     const own = session?.user?.userId
+    const ready = session?.phase === 'ready'
+    const mine = poll.anonymous
+      ? (ready ? await invoke<string | null>('native_own_poll_vote', { roomId, id }).catch(() => null) : null)
+      : poll.votes.find((vote) => vote.userId === own)?.optionId ?? null
     return {
-      title: poll.title, closed: poll.closedEventSeq !== null,
-      options: poll.options.map(({ optionId, label }) => ({ id: optionId, label, count: poll.votes.filter((vote) => vote.optionId === optionId).length })),
-      mine: poll.votes.find((vote) => vote.userId === own)?.optionId ?? null,
-      canVote: session?.phase === 'ready' && poll.closedEventSeq === null,
-      canClose: session?.phase === 'ready' && found?.senderId === own && poll.closedEventSeq === null,
+      title: poll.title, closed: poll.closedEventSeq !== null, anonymous: poll.anonymous,
+      options: poll.options.map(({ optionId, label }) => {
+        const voters = poll.anonymous ? undefined : poll.votes.filter((vote) => vote.optionId === optionId)
+          .map(({ userId }) => ({ id: userId, name: name(roomId, userId) }))
+        return { id: optionId, label, voters, count: voters?.length ?? poll.counts?.[optionId] ?? 0 }
+      }),
+      mine,
+      canVote: ready && poll.closedEventSeq === null,
+      canClose: ready && found?.senderId === own && poll.closedEventSeq === null,
     }
   },
   search: (roomId: string, text: string, before: string | null) =>
@@ -222,5 +233,5 @@ export const nativeChat = {
   directory: () => invoke<{ userId: string; displayName: string }[]>('native_directory'),
   failures: (roomId: string) => (pendingByRoom.get(roomId) ?? []).filter((entry) =>
     entry.delivery === 'failed' && entry.command.kind !== 'message.create' && entry.command.kind !== 'poll.create'
-    && entry.command.kind !== 'reaction.set' && !isPollChange(entry.command.kind)),
+    && entry.command.kind !== 'poll.create.anonymous' && entry.command.kind !== 'reaction.set' && !isPollChange(entry.command.kind)),
 }

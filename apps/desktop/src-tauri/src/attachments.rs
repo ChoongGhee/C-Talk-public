@@ -5,13 +5,12 @@ use serde::Deserialize;
 use std::{
     collections::{hash_map::Entry, HashMap},
     io,
-    path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
 };
 use tauri::{
     ipc::{Channel, InvokeBody, Request, Response},
-    AppHandle, Manager, State, WebviewWindow,
+    State, WebviewWindow,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -19,6 +18,9 @@ use uuid::Uuid;
 const CHUNK_SIZE: usize = 256 * 1024;
 const MAX_FILE: u64 = 1024 * 1024 * 1024 - 1;
 const MAX_PREVIEW: i64 = 12 * 1024 * 1024;
+
+pub(super) mod downloads;
+pub(super) mod media;
 
 #[derive(Default)]
 pub(super) struct Uploads(Mutex<HashMap<Uuid, mpsc::Sender<Vec<u8>>>>);
@@ -62,7 +64,7 @@ fn invalid() -> IpcError {
 fn storage() -> IpcError {
     IpcError {
         code: "storage",
-        message: "다운로드 폴더에 파일을 저장할 수 없습니다.".into(),
+        message: "파일을 저장할 수 없습니다. 폴더 접근 권한과 남은 공간을 확인해 주세요.".into(),
     }
 }
 
@@ -93,6 +95,148 @@ fn main_window(window: &WebviewWindow) -> CommandResult<()> {
         return Err(invalid());
     }
     Ok(())
+}
+
+#[tauri::command]
+pub(super) async fn clipboard_gif(window: WebviewWindow) -> CommandResult<Response> {
+    main_window(&window)?;
+    if !window.is_focused().unwrap_or(false) {
+        return Ok(Response::new(Vec::<u8>::new()));
+    }
+    #[cfg(windows)]
+    let bytes = tokio::task::spawn_blocking(read_clipboard_gif)
+        .await
+        .unwrap_or_default();
+    #[cfg(not(windows))]
+    let bytes = Vec::<u8>::new();
+    Ok(Response::new(bytes))
+}
+
+#[cfg(windows)]
+fn read_clipboard_gif() -> Vec<u8> {
+    use std::{ptr, slice};
+    use windows_sys::Win32::System::{
+        DataExchange::{
+            CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+            RegisterClipboardFormatW,
+        },
+        Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+    };
+
+    struct Clipboard;
+    impl Drop for Clipboard {
+        fn drop(&mut self) {
+            // This guard is created only after OpenClipboard succeeds on this thread.
+            unsafe { CloseClipboard() };
+        }
+    }
+
+    // Only inspect the two registered GIF formats, after an explicit paste.
+    unsafe {
+        if OpenClipboard(ptr::null_mut()) == 0 {
+            return Vec::new();
+        }
+        let _clipboard = Clipboard;
+        for name in ["image/gif", "GIF"] {
+            let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+            let format = RegisterClipboardFormatW(name.as_ptr());
+            if format == 0 || IsClipboardFormatAvailable(format) == 0 {
+                continue;
+            }
+            let handle = GetClipboardData(format);
+            if handle.is_null() {
+                continue;
+            }
+            let size = GlobalSize(handle);
+            if !(14..=MAX_PREVIEW as usize).contains(&size) {
+                continue;
+            }
+            let data = GlobalLock(handle).cast::<u8>();
+            if data.is_null() {
+                continue;
+            }
+            // The clipboard stays open and the HGLOBAL stays locked until the copy finishes.
+            let bytes = slice::from_raw_parts(data, size);
+            let gif = gif_stream(bytes).map(<[u8]>::to_vec);
+            GlobalUnlock(handle);
+            if let Some(bytes) = gif {
+                return bytes;
+            }
+        }
+    }
+    Vec::new()
+}
+
+#[cfg(windows)]
+fn gif_stream(bytes: &[u8]) -> Option<&[u8]> {
+    if !matches!(bytes.get(..6)?, b"GIF87a" | b"GIF89a") {
+        return None;
+    }
+    let table_size = |flags: u8| {
+        if flags & 0x80 == 0 { 0 } else { 3 << ((flags & 7) + 1) }
+    };
+    let mut pos = 13 + table_size(*bytes.get(10)?);
+    loop {
+        // A clipboard memory allocation can include bytes beyond the GIF trailer.
+        match *bytes.get(pos)? {
+            0x3b => return bytes.get(..=pos),
+            0x21 => pos += 2,
+            0x2c => pos += 11 + table_size(*bytes.get(pos + 9)?),
+            _ => return None,
+        }
+        loop {
+            let len = usize::from(*bytes.get(pos)?);
+            pos += len + 1;
+            if len == 0 {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn clipboard_gif_preserves_the_stream_without_allocation_padding() {
+    let gif = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff,\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0;";
+    let padded = [gif.as_slice(), b"\0\x3b\xff"].concat();
+    assert_eq!(gif_stream(&padded), Some(gif.as_slice()));
+    assert_eq!(gif_stream(&gif[..gif.len() - 1]), None);
+}
+
+#[tauri::command]
+pub(super) async fn custom_emoji(
+    window: WebviewWindow,
+    state: State<'_, Desktop>,
+) -> CommandResult<Vec<ctalk_protocol::CustomEmoji>> {
+    main_window(&window)?;
+    Ok(state.manager()?.custom_emoji().await?)
+}
+
+#[tauri::command]
+pub(super) async fn register_emoji(
+    window: WebviewWindow,
+    state: State<'_, Desktop>,
+    request: Request<'_>,
+) -> CommandResult<ctalk_protocol::CustomEmoji> {
+    main_window(&window)?;
+    let name = request.headers().get("x-ctalk-emoji-name")
+        .and_then(|name| name.to_str().ok())
+        .ok_or_else(invalid)?;
+    let InvokeBody::Raw(bytes) = request.body() else { return Err(invalid()) };
+    if bytes.len() > ctalk_protocol::CUSTOM_EMOJI_MAX_BYTES {
+        return Err(attachment_error(ClientError::Remote(ErrorCode::PayloadTooLarge)));
+    }
+    Ok(state.manager()?.register_emoji(name, bytes.clone()).await?)
+}
+
+#[tauri::command]
+pub(super) async fn emoji_image(
+    window: WebviewWindow,
+    state: State<'_, Desktop>,
+    name: String,
+) -> CommandResult<Response> {
+    main_window(&window)?;
+    Ok(Response::new(state.manager()?.emoji_image(&name).await?))
 }
 
 #[tauri::command]
@@ -243,10 +387,8 @@ pub(super) async fn preview_attachment(
     let manager = state.manager()?;
     let file = metadata(manager, &reference).await?;
     if !(0..=MAX_PREVIEW).contains(&file.size_bytes.0)
-        || !matches!(
-            file.media_type.as_str(),
-            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-        )
+        || (!matches!(file.media_type.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp")
+            && media::video_type(&file).is_none())
     {
         return Err(invalid());
     }
@@ -258,90 +400,21 @@ pub(super) async fn preview_attachment(
     Ok(Response::new(bytes))
 }
 
-fn download_name(name: &str) -> PathBuf {
-    let clean = name.replace(
-        |ch: char| {
-            ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-        },
-        "_",
-    );
-    let clean = clean.trim_matches([' ', '.']);
-    let stem = clean
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_uppercase();
-    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ["COM", "LPT"].iter().any(|prefix| {
-            stem.strip_prefix(prefix).is_some_and(|suffix| {
-                matches!(
-                    suffix,
-                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                )
-            })
-        });
-    if clean.is_empty() {
-        "attachment".into()
-    } else if device {
-        format!("_{clean}").into()
-    } else {
-        clean.into()
-    }
-}
-
-fn persist_download(
-    temp: tempfile::NamedTempFile,
-    directory: &Path,
-    name: &Path,
-) -> CommandResult<String> {
-    match temp.persist_noclobber(directory.join(name)) {
-        Ok(_) => Ok(name.to_string_lossy().into_owned()),
-        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
-            let stem = name
-                .file_stem()
-                .unwrap_or(name.as_os_str())
-                .to_string_lossy();
-            let extension = name
-                .extension()
-                .map(|part| format!(".{}", part.to_string_lossy()))
-                .unwrap_or_default();
-            let unique = format!("{stem}-{}{extension}", &Uuid::new_v4().to_string()[..8]);
-            error
-                .file
-                .persist_noclobber(directory.join(&unique))
-                .map_err(|_| storage())?;
-            Ok(unique)
-        }
-        Err(_) => Err(storage()),
-    }
-}
-
-#[tauri::command]
-pub(super) async fn download_attachment(
-    window: WebviewWindow,
-    app: AppHandle,
-    state: State<'_, Desktop>,
-    reference: PostedAttachment,
+async fn fetch_to_temp(
+    manager: &ctalk_client::SessionManager,
+    room_id: Uuid,
+    file: &AttachmentView,
+    temp: &tempfile::NamedTempFile,
     progress: Channel<u64>,
-) -> CommandResult<String> {
-    main_window(&window)?;
-    let manager = state.manager()?;
-    let file = metadata(manager, &reference).await?;
-    let directory = app.path().download_dir().map_err(|_| storage())?;
-    let temp = tempfile::Builder::new()
-        .prefix(".ctalk-")
-        .tempfile_in(&directory)
-        .map_err(|_| storage())?;
+) -> CommandResult<()> {
     let mut output = tokio::fs::File::from_std(temp.reopen().map_err(|_| storage())?);
     manager
-        .fetch_attachment(reference.room_id, &file, &mut output, |size| {
+        .fetch_attachment(room_id, file, &mut output, |size| {
             let _ = progress.send(size);
         })
         .await
         .map_err(|error| match error {
             ClientError::Storage => storage(),
             _ => attachment_error(error),
-        })?;
-    drop(output);
-    persist_download(temp, &directory, &download_name(&file.name))
+        })
 }

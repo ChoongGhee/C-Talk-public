@@ -1,37 +1,11 @@
 import { useContext, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import { ArrowLeft } from 'lucide-react'
+import { ArrowLeft, FileInput } from 'lucide-react'
 import { DiagnosticsButton, IconButton } from '../ui'
-import { Avatar, AvatarPhotos, avatarJpegPrefix } from './Avatar'
+import { Avatar, AvatarPhotos, avatarThumbnail } from './Avatar'
 import { errorMessage, type Member } from './bridge'
 import { DesktopSettings } from './DesktopSettings'
 import { QuickReactionsSettings } from './reactions'
-
-async function avatarThumbnail(file: File) {
-  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 10 * 1024 * 1024) {
-    throw new Error('10 MB 이하의 JPG, PNG 또는 WebP 이미지를 선택하세요.')
-  }
-  const bitmap = await createImageBitmap(file).catch(() => { throw new Error('이미지 파일을 읽을 수 없습니다.') })
-  try {
-    const canvas = document.createElement('canvas')
-    canvas.width = canvas.height = 96
-    const context = canvas.getContext('2d')
-    if (!context) throw new Error('프로필 사진을 준비할 수 없습니다.')
-    const side = Math.min(bitmap.width, bitmap.height)
-    context.fillStyle = '#ffffff'
-    context.fillRect(0, 0, 96, 96)
-    context.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, 96, 96)
-    for (const quality of [0.85, 0.7, 0.55, 0.4]) {
-      const url = canvas.toDataURL('image/jpeg', quality)
-      if (url.startsWith(avatarJpegPrefix) && url.length - avatarJpegPrefix.length <= 6144) {
-        return url.slice(avatarJpegPrefix.length)
-      }
-    }
-    throw new Error('프로필 사진으로 변환할 수 없습니다.')
-  } finally {
-    bitmap.close()
-  }
-}
 
 function AvatarSettings({ user, online }: { user: Member; online: boolean }) {
   const photo = useContext(AvatarPhotos).get(user.id)
@@ -162,7 +136,7 @@ export function SettingsView({ user, native, roomId, close, importHistory, onlin
             <div className="settings-tools">
               <DiagnosticsButton />
               {importHistory && <button type="button" className="secondary" disabled={!online}
-                onClick={importHistory}>대화 이력 가져오기</button>}
+                onClick={importHistory}><FileInput size={15} />대화 이력 가져오기</button>}
             </div>
           </section>
         </div>

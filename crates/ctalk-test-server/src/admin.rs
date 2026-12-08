@@ -293,6 +293,8 @@ async fn update_room(
             payload: RoomEventBody::RoomUpdated {
                 name: room.name.clone(),
                 archived: room.archived,
+                announcement: None,
+                cover: None,
             },
         };
         room.events.push(event.clone());

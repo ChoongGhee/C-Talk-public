@@ -121,20 +121,8 @@ pub async fn set_avatar(
     let mut tx = state.pool.begin().await?;
     let user = auth::authenticate(&mut tx, &digest).await?;
     let avatar = json_input(body)?;
-    if let Some(encoded) = &avatar {
-        let invalid = || ApiError(Code::InvalidRequest);
-        if encoded.len() > AVATAR_BASE64_LIMIT {
-            return Err(invalid());
-        }
-        let bytes = STANDARD.decode(encoded).map_err(|_| invalid())?;
-        let mut decoder = jpeg_decoder::Decoder::new(bytes.as_slice());
-        const SIDE: u16 = 96;
-        decoder.set_max_decoding_buffer_size(usize::from(SIDE) * usize::from(SIDE) * 4);
-        decoder.read_info().map_err(|_| invalid())?;
-        if !decoder.info().is_some_and(|info| info.width == SIDE && info.height == SIDE) {
-            return Err(invalid());
-        }
-        decoder.decode().map_err(|_| invalid())?;
+    if let Some(encoded) = avatar.as_deref() {
+        validate_avatar_jpeg(encoded)?;
     }
     let updated = sqlx::query("UPDATE users SET avatar_jpeg=$2 WHERE user_id=$1 AND disabled_at IS NULL")
         .bind(user.user_id)
@@ -146,6 +134,23 @@ pub async fn set_avatar(
     }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) fn validate_avatar_jpeg(encoded: &str) -> Result<(), ApiError> {
+    let invalid = || ApiError(Code::InvalidRequest);
+    if encoded.len() > AVATAR_BASE64_LIMIT {
+        return Err(invalid());
+    }
+    let bytes = STANDARD.decode(encoded).map_err(|_| invalid())?;
+    let mut decoder = jpeg_decoder::Decoder::new(bytes.as_slice());
+    const SIDE: u16 = 96;
+    decoder.set_max_decoding_buffer_size(usize::from(SIDE) * usize::from(SIDE) * 4);
+    decoder.read_info().map_err(|_| invalid())?;
+    if !decoder.info().is_some_and(|info| info.width == SIDE && info.height == SIDE) {
+        return Err(invalid());
+    }
+    decoder.decode().map_err(|_| invalid())?;
+    Ok(())
 }
 
 pub async fn snapshot(

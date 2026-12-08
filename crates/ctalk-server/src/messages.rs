@@ -44,7 +44,7 @@ pub async fn views(
     }
     let rows = sqlx::query_as::<_, Stored>(
         "SELECT m.message_id,m.message_seq,m.sender_id,m.kind,m.system,m.imported_byline,m.text,m.reply_to_message_id,m.created_at,m.edited_at,m.deleted_at,
-           COALESCE((SELECT jsonb_agg(jsonb_build_object('userId',user_id,'start',start_offset,'end',end_offset)
+           COALESCE((SELECT jsonb_agg(jsonb_build_object('userId',COALESCE(user_id,'00000000-0000-0000-0000-000000000000'::uuid),'start',start_offset,'end',end_offset)
                  ORDER BY start_offset) FROM mentions WHERE room_id=m.room_id AND message_id=m.message_id),'[]') AS mentions,
            COALESCE((SELECT jsonb_agg(jsonb_build_object('reactionId',reaction_id,'userIds',users) ORDER BY reaction_id)
                  FROM (SELECT reaction_id,jsonb_agg(user_id ORDER BY user_id) AS users FROM reactions
@@ -53,12 +53,16 @@ pub async fn views(
                  'mediaType',media_type,'sizeBytes',size_bytes::text) ORDER BY ordinal)
                  FROM attachments a WHERE a.room_id=m.room_id AND a.message_id=m.message_id
                    AND m.deleted_at IS NULL),'[]') AS attachments,
-           (SELECT jsonb_build_object('title',title,'closedEventSeq',closed_event_seq::text,
+           (SELECT jsonb_build_object('title',title,'closedEventSeq',closed_event_seq::text,'anonymous',p.anonymous,
                'options', (SELECT jsonb_agg(jsonb_build_object('optionId',option_id,'label',label) ORDER BY ordinal)
                    FROM poll_options WHERE room_id=m.room_id AND message_id=m.message_id),
-               'votes', COALESCE((SELECT jsonb_agg(jsonb_build_object('userId',user_id,'optionId',option_id) ORDER BY user_id)
-                   FROM poll_votes WHERE room_id=m.room_id AND message_id=m.message_id),'[]'))
-            FROM polls WHERE room_id=m.room_id AND message_id=m.message_id) AS poll
+               'votes', CASE WHEN p.anonymous THEN '[]'::jsonb ELSE COALESCE(
+                   (SELECT jsonb_agg(jsonb_build_object('userId',user_id,'optionId',option_id) ORDER BY user_id)
+                   FROM poll_votes WHERE room_id=m.room_id AND message_id=m.message_id),'[]') END,
+               'counts', CASE WHEN p.anonymous THEN COALESCE((SELECT jsonb_object_agg(option_id,total)
+                   FROM (SELECT option_id,count(*) AS total FROM poll_votes
+                   WHERE room_id=m.room_id AND message_id=m.message_id GROUP BY option_id) tally),'{}') ELSE '{}'::jsonb END)
+            FROM polls p WHERE p.room_id=m.room_id AND p.message_id=m.message_id) AS poll
          FROM messages m WHERE m.room_id=$1 AND m.message_id=ANY($2) ORDER BY m.message_seq",
     ).bind(room).bind(ids).fetch_all(db).await?;
     Ok(rows
@@ -118,7 +122,7 @@ pub async fn system_message(
 
 async fn validate_text(
     db: &mut PgConnection,
-    room: Uuid,
+    room: &Room,
     text: &str,
     mentions: &[MentionView],
     allow_empty: bool,
@@ -134,13 +138,19 @@ async fn validate_text(
             return Err(ApiError(Code::InvalidRequest));
         }
         end = mark.end;
-        targets.insert(mark.user_id);
+        if mark.user_id.is_nil() {
+            if room.direct || !mark.valid_everyone_token(text) {
+                return Err(ApiError(Code::InvalidRequest));
+            }
+        } else {
+            targets.insert(mark.user_id);
+        }
     }
     if !targets.is_empty() {
         let ids: Vec<_> = targets.iter().copied().collect();
         let eligible: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM room_members WHERE room_id=$1 AND user_id=ANY($2) AND left_at IS NULL",
-        ).bind(room).bind(&ids).fetch_one(db).await?;
+        ).bind(room.room_id).bind(&ids).fetch_one(db).await?;
         if eligible != targets.len() as i64 {
             return Err(ApiError(Code::InvalidRequest));
         }
@@ -155,7 +165,7 @@ async fn store_mentions(
     mentions: &[MentionView],
 ) -> Result<(), ApiError> {
     if !mentions.is_empty() {
-        let users: Vec<_> = mentions.iter().map(|m| m.user_id).collect();
+        let users: Vec<_> = mentions.iter().map(|m| (!m.user_id.is_nil()).then_some(m.user_id)).collect();
         let starts: Vec<_> = mentions.iter().map(|m| m.start as i32).collect();
         let ends: Vec<_> = mentions.iter().map(|m| m.end as i32).collect();
         sqlx::query(
@@ -213,7 +223,8 @@ pub async fn apply(
     .bind(id)
     .fetch_optional(&mut *db)
     .await?;
-    let creation = matches!(body, MessageCreate { .. } | PollCreate { .. });
+    let anonymous_poll = matches!(body, PollCreateAnonymous { .. });
+    let creation = anonymous_poll || matches!(body, MessageCreate { .. } | PollCreate { .. });
     if creation {
         if id.get_version_num() != 4 {
             return Err(ApiError(Code::InvalidRequest));
@@ -229,7 +240,7 @@ pub async fn apply(
                 attachment_ids,
                 ..
             } => {
-                validate_text(db, rid, text, mentions, !attachment_ids.is_empty()).await?;
+                validate_text(db, room, text, mentions, !attachment_ids.is_empty()).await?;
                 if let Some(parent) = reply_to_message_id {
                     let visible: bool = sqlx::query_scalar(
                         "SELECT EXISTS(SELECT 1 FROM messages WHERE room_id=$1 AND message_id=$2 AND deleted_at IS NULL)",
@@ -246,7 +257,7 @@ pub async fn apply(
                     attachment_ids.as_slice(),
                 )
             }
-            PollCreate { title, options, .. } => {
+            PollCreate { title, options, .. } | PollCreateAnonymous { title, options, .. } => {
                 if !valid_poll(title.trim(), options) {
                     return Err(ApiError(Code::InvalidRequest));
                 }
@@ -254,7 +265,7 @@ pub async fn apply(
                     None,
                     None,
                     &[][..],
-                    Some((title.trim(), options.as_slice())),
+                    Some((title.trim(), options.as_slice(), anonymous_poll)),
                     &[][..],
                 )
             }
@@ -267,11 +278,12 @@ pub async fn apply(
             .bind(text).bind(reply).bind(text.map(search::key)).execute(&mut *db).await?;
         store_mentions(db, rid, id, mentions).await?;
         attachments::attach(db, rid, actor, id, files).await?;
-        if let Some((title, options)) = poll {
-            sqlx::query("INSERT INTO polls(room_id,message_id,title) VALUES($1,$2,$3)")
+        if let Some((title, options, anonymous)) = poll {
+            sqlx::query("INSERT INTO polls(room_id,message_id,title,anonymous) VALUES($1,$2,$3,$4)")
                 .bind(rid)
                 .bind(id)
                 .bind(title)
+                .bind(anonymous)
                 .execute(&mut *db)
                 .await?;
             for (position, option) in options.iter().enumerate() {
@@ -314,7 +326,7 @@ pub async fn apply(
             }
             // An unchanged edit does not consume a room event sequence.
             let before = view(db, rid, id).await?;
-            validate_text(db, rid, text, mentions, !before.attachments.is_empty()).await?;
+            validate_text(db, room, text, mentions, !before.attachments.is_empty()).await?;
             let same_mentions =
                 before.mentions.len() == mentions.len()
                     && before.mentions.iter().zip(mentions).all(|(a, b)| {
@@ -358,7 +370,12 @@ pub async fn apply(
             active,
             ..
         } => {
-            if !valid_reaction(reaction_id) {
+            let valid = if let Some(name) = reaction_id.strip_prefix("custom:") {
+                crate::attachments::emoji::registered(db, name).await?
+            } else {
+                valid_reaction(reaction_id)
+            };
+            if !valid {
                 return Err(ApiError(Code::InvalidRequest));
             }
             let statement = if *active {
@@ -393,11 +410,12 @@ pub async fn apply(
                 user_id: actor,
                 reaction_id: reaction_id.clone(),
                 active: *active,
+                target_author_id: (!imported).then_some(sender),
             }
         }
         PollVote { option_id, .. } => {
-            let closed = sqlx::query_scalar::<_, Option<i64>>(
-                "SELECT closed_event_seq FROM polls WHERE room_id=$1 AND message_id=$2",
+            let (closed, anonymous) = sqlx::query_as::<_, (Option<i64>, bool)>(
+                "SELECT closed_event_seq,anonymous FROM polls WHERE room_id=$1 AND message_id=$2",
             )
             .bind(rid)
             .bind(id)
@@ -431,10 +449,10 @@ pub async fn apply(
             if changed.rows_affected() == 0 {
                 return Ok((seq, None));
             }
-            RoomEventBody::PollVoteChanged {
-                message_id: id,
-                user_id: actor,
-                option_id: *option_id,
+            if anonymous {
+                RoomEventBody::MessageUpdated { message: view(db, rid, id).await? }
+            } else {
+                RoomEventBody::PollVoteChanged { message_id: id, user_id: actor, option_id: *option_id }
             }
         }
         PollClose { .. } => {

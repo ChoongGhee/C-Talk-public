@@ -8,6 +8,7 @@ import {
 } from './bridge'
 import { nativeChat, trackedCommand, type TrackedCommand } from './nativeChat'
 import { useChat } from './store'
+import { Modal } from '../ui'
 
 export function PollComposer({
   roomId,
@@ -23,6 +24,7 @@ export function PollComposer({
   const native = useChat((state) => state.native)
   const createRelayPoll = useChat((state) => state.createRelayPoll)
   const [title, setTitle] = useState('')
+  const [anonymous, setAnonymous] = useState(false)
   const [options, setOptions] = useState([
     { id: 0, label: '' },
     { id: 1, label: '' },
@@ -53,8 +55,8 @@ export function PollComposer({
     setError('')
     try {
       if (native) {
-        const previous = attempt ?? await nativeChat.pendingPoll(roomId, question, labels)
-        const command = previous ?? trackedCommand(roomId, 'poll.create', {
+        const previous = attempt ?? await nativeChat.pendingPoll(roomId, question, labels, anonymous)
+        const command = previous ?? trackedCommand(roomId, anonymous ? 'poll.create.anonymous' : 'poll.create', {
           messageId: crypto.randomUUID(),
           title: question,
           options: labels.map((label) => ({ optionId: crypto.randomUUID(), label })),
@@ -109,6 +111,14 @@ export function PollComposer({
           }}
         />
       </label>
+      {native && <label>
+        투표 유형
+        <select aria-label="투표 유형" value={anonymous ? 'anonymous' : 'named'} disabled={locked}
+          onChange={(event) => setAnonymous(event.target.value === 'anonymous')}>
+          <option value="named">기명</option>
+          <option value="anonymous">익명</option>
+        </select>
+      </label>}
       <fieldset>
         <legend>선택지</legend>
         <div className="poll-option-list" ref={optionRows}>
@@ -184,6 +194,7 @@ export function PollCard({ message }: { message: Message }) {
   const connected = useChat((state) => !state.native || state.online)
   const change = useChat((state) => state.changes['poll:' + message.id])
   const [poll, setPoll] = useState<PollSnapshot | null>(null)
+  const [details, setDetails] = useState(false)
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
   const updating = useRef(false)
@@ -227,7 +238,7 @@ export function PollCard({ message }: { message: Message }) {
           <BarChart3 size={13} />
           {poll?.closed ? '종료된 투표' : '투표'}
         </span>
-        <small>단일 선택</small>
+        <small>{poll ? (poll.anonymous ? '익명' : '기명') + ' · ' : ''}단일 선택</small>
       </div>
       <strong>{message.text}</strong>
       {poll && (
@@ -258,6 +269,7 @@ export function PollCard({ message }: { message: Message }) {
           <footer>
             <span>{total}명 참여</span>
             <div className="poll-actions">
+              <button type="button" onClick={() => setDetails(true)}>결과 자세히 보기</button>
               {poll.canVote && poll.mine && (
                 <button disabled={!connected} onClick={() => void submit(null)}>
                   투표 취소
@@ -270,6 +282,16 @@ export function PollCard({ message }: { message: Message }) {
               )}
             </div>
           </footer>
+          {details && <Modal title="투표 결과" close={() => setDetails(false)}>
+            <p><b>{poll.title}</b> · {total}명 참여</p>
+            <ul className="poll-result-list">
+              {poll.options.map((option) => <li key={option.id}>
+                <strong>{option.label} · {option.count}표</strong>
+                {!poll.anonymous && option.voters?.length ? <ul>{option.voters.map((voter) =>
+                  <li key={voter.id}>{voter.name}</li>)}</ul> : null}
+              </li>)}
+            </ul>
+          </Modal>}
         </>
       )}
       {error && (

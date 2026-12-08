@@ -264,6 +264,11 @@ impl From<Error> for IpcError {
 type CommandResult<T> = Result<T, IpcError>;
 
 #[tauri::command]
+fn current_client_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
 fn open_message_link(url: String) -> CommandResult<()> {
     let parsed = tauri::Url::parse(&url).map_err(|_| Error::Invalid("message link".into()))?;
     if url.chars().any(char::is_control)
@@ -277,6 +282,18 @@ fn open_message_link(url: String) -> CommandResult<()> {
 
     #[cfg(not(windows))]
     Err(Error::Unsupported("message link".into()).into())
+}
+
+#[tauri::command]
+async fn link_preview_page(window: tauri::WebviewWindow, url: String) -> Option<ctalk_client::link_preview::Page> {
+    if window.label() != "main" { return None; }
+    ctalk_client::link_preview::page(&url).await
+}
+
+#[tauri::command]
+async fn link_preview_image(window: tauri::WebviewWindow, url: String) -> Option<String> {
+    if window.label() != "main" { return None; }
+    ctalk_client::link_preview::image(&url).await
 }
 
 impl From<ClientError> for IpcError {
@@ -537,6 +554,11 @@ async fn native_members(
     room_id: Uuid,
 ) -> CommandResult<Vec<MemberView>> {
     Ok(state.manager()?.room_members(room_id).await?)
+}
+
+#[tauri::command]
+async fn native_own_poll_vote(state: State<'_, Desktop>, room_id: Uuid, id: Uuid) -> CommandResult<Option<Uuid>> {
+    Ok(state.manager()?.own_poll_vote(room_id, id).await?)
 }
 
 #[tauri::command]
@@ -959,32 +981,77 @@ fn resume(app: &AppHandle) {
 
 #[cfg(windows)]
 fn start_windows_notices(manager: Arc<SessionManager>, stream: Arc<Updates>) {
+    use std::{collections::HashMap, time::Duration};
+
     let mut notices = manager.subscribe_notices();
+    let mut snapshots = manager.subscribe();
+    let shown = Arc::new(Mutex::new(HashMap::<Uuid, windows::ActiveToast>::new()));
     tauri::async_runtime::spawn(async move {
+        let mut batch = HashMap::new();
+        let mut flush = tokio::time::interval(Duration::from_millis(500));
         loop {
-            let notice = match notices.recv().await {
-                Ok(notice) => notice,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            };
-            if manager.accepts_notice(&notice) {
-                let app = stream.1.clone();
-                let _ = stream.1.run_on_main_thread(move || {
-                    let state = app.state::<Desktop>();
-                    let Ok(manager) = state.manager() else { return };
-                    if !manager.accepts_notice(&notice)
-                        || app
-                            .get_webview_window("main")
-                            .is_some_and(|window| windows::is_foreground(&window))
-                    {
-                        return;
-                    }
-                    if let Some(sound) = manager.snapshot().user.and_then(|user| {
-                        state.preferences.toast_sound(user.user_id, notice.room_id)
+            tokio::select! {
+                received = notices.recv() => {
+                    let notice = match received {
+                        Ok(notice) => notice,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    };
+                    let state = stream.1.state::<Desktop>();
+                    if !manager.snapshot().user.is_some_and(|user| {
+                        state.preferences.toast_sound(user.user_id, notice.room_id, notice.kind).is_some()
                     }) {
-                        windows::notify(&app, notice, sound);
+                        diag::note(Level::Debug, Module::App, Event::DesktopNotificationSuppressedBySettings);
+                        continue;
                     }
-                });
+                    if stream.1.get_webview_window("main").is_some_and(|window| windows::is_foreground(&window)) {
+                        diag::note(Level::Debug, Module::App, Event::DesktopNotificationSuppressedInForeground);
+                        continue;
+                    }
+                    if batch.is_empty() { flush.reset(); }
+                    batch.insert(notice.room_id, notice);
+                }
+                changed = snapshots.changed() => {
+                    if changed.is_err() { break; }
+                    if shown.lock().unwrap().values().any(|toast| manager.notice_obsolete(&toast.notice)) {
+                        let shown = shown.clone();
+                        let manager = manager.clone();
+                        let _ = stream.1.run_on_main_thread(move || {
+                            let mut shown = shown.lock().unwrap();
+                            let obsolete: Vec<_> = shown.iter().filter_map(|(room, toast)|
+                                manager.notice_obsolete(&toast.notice).then_some(*room)).collect();
+                            for room in obsolete {
+                                if let Some(toast) = shown.remove(&room) { toast.dismiss(); }
+                            }
+                        });
+                    }
+                }
+                _ = flush.tick(), if !batch.is_empty() => {
+                    let batch = std::mem::take(&mut batch);
+                    let shown = shown.clone();
+                    let app = stream.1.clone();
+                    let _ = stream.1.run_on_main_thread(move || {
+                        let state = app.state::<Desktop>();
+                        let Ok(manager) = state.manager() else { return };
+                        let Some(user) = manager.snapshot().user else { return };
+                        for (room, notice) in batch {
+                            if !manager.accepts_notice(&notice) || manager.notice_obsolete(&notice) {
+                                diag::note(Level::Debug, Module::App, Event::DesktopNotificationObsolete);
+                                continue;
+                            }
+                            let Some(sound) = state.preferences.toast_sound(user.user_id, room, notice.kind) else {
+                                diag::note(Level::Debug, Module::App, Event::DesktopNotificationSuppressedBySettings);
+                                continue;
+                            };
+                            if let Some(prior) = shown.lock().unwrap().remove(&room) { prior.dismiss(); }
+                            if let Some(toast) = windows::notify(&app, notice, sound) {
+                                let mut shown = shown.lock().unwrap();
+                                if manager.notice_obsolete(&toast.notice) { toast.dismiss(); }
+                                else { shown.insert(room, toast); }
+                            }
+                        }
+                    });
+                }
             }
         }
     });
@@ -1034,6 +1101,8 @@ fn main() {
         .manage(updater::PendingUpdate::default());
     builder
         .plugin(tauri_plugin_notification::init())
+        .manage(attachments::media::Media::default())
+        .register_asynchronous_uri_scheme_protocol("ctalk-media", attachments::media::serve)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => restore_window(app),
             "diagnostics" => {
@@ -1189,12 +1258,21 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            attachments::custom_emoji,
+            attachments::register_emoji,
+            attachments::emoji_image,
+            attachments::clipboard_gif,
             attachments::upload_attachment,
             attachments::attachment_chunk,
             attachments::cancel_attachment_upload,
             attachments::discard_attachment,
             attachments::preview_attachment,
-            attachments::download_attachment,
+            attachments::downloads::download_attachment,
+            attachments::downloads::downloaded_attachment,
+            attachments::downloads::open_downloaded_attachment,
+            attachments::downloads::attachment_download_directory,
+            attachments::media::prepare_attachment_media,
+            attachments::media::release_attachment_media,
             diagnostics::diagnostic_record,
             diagnostics::diagnostic_snapshot,
             diagnostics::diagnostic_level,
@@ -1213,7 +1291,11 @@ fn main() {
             admin_request,
             windows::windows_autostart,
             preferences::desktop_settings,
+            preferences::room_list_preferences,
             open_message_link,
+            current_client_version,
+            link_preview_page,
+            link_preview_image,
             get_cached_messages,
             native_room_previews,
             get_history_page,
@@ -1223,6 +1305,7 @@ fn main() {
             native_pending,
             native_members,
             native_message,
+            native_own_poll_vote,
             native_directory,
             native_cached_directory,
             native_set_avatar,

@@ -6,9 +6,9 @@ use axum::{
 };
 use ctalk_protocol::{
     BatchSyncRequest, BatchSyncResponse, CacheRange, ErrorCode, MemberView, MessageKind,
-    MessagePage, MessageView, ReadState, RoomEvent, RoomEventBody, RoomKind, RoomRole,
-    RoomSnapshot, RoomSummary, Rooms, Seq, ServerFrame, SnapshotReason, SyncRoomResult,
-    SYNC_EVENT_LIMIT, SYNC_ROOM_LIMIT,
+    MessagePage, MessageView, ReadState, RoomAnnouncement, RoomCover, RoomEvent, RoomEventBody,
+    RoomKind, RoomRole, RoomSnapshot, RoomSummary, Rooms, Seq, ServerFrame, SnapshotReason,
+    SyncRoomResult, SYNC_EVENT_LIMIT, SYNC_ROOM_LIMIT,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -43,6 +43,8 @@ pub(super) struct Catalog {
 pub(super) struct FixtureRoom {
     pub id: Uuid,
     pub name: String,
+    pub announcement: Option<String>,
+    pub cover_jpeg: Option<String>,
     pub members: Vec<MemberView>,
     pub messages: Vec<MessageView>,
     pub events: Vec<RoomEvent>,
@@ -61,6 +63,8 @@ impl Fixture {
                 let mut room = FixtureRoom {
                     id: synthetic_id(10 + index as u128),
                     name: name.into(),
+                    announcement: None,
+                    cover_jpeg: None,
                     members: vec![
                         MemberView {
                             user_id: synthetic_id(1),
@@ -157,6 +161,13 @@ impl FixtureRoom {
         Some(RoomSummary {
             room_id: self.id,
             kind: self.kind,
+            everyone_mentions: self.kind == RoomKind::Group,
+            announcement: (self.kind == RoomKind::Group).then(|| RoomAnnouncement {
+                text: self.announcement.clone(),
+            }),
+            cover: (self.kind == RoomKind::Group).then(|| RoomCover {
+                jpeg: self.cover_jpeg.clone(),
+            }),
             self_chat: self.kind == RoomKind::Direct && self.members.len() == 1,
             member_reads: Some(
                 self.members
@@ -207,6 +218,30 @@ pub(super) fn user(state: &AppState, token: TokenKey) -> Result<Uuid, ApiError> 
     Ok(authorized(&mut state.records.lock().unwrap(), token)?
         .user
         .user_id)
+}
+
+pub(super) fn public_message(message: &MessageView) -> MessageView {
+    let mut copy = message.clone();
+    if let Some(poll) = copy.poll.as_mut().filter(|poll| poll.anonymous) {
+        for vote in poll.votes.drain(..) {
+            *poll.counts.entry(vote.option_id).or_default() += 1;
+        }
+    }
+    copy
+}
+
+pub(super) async fn own_poll_vote(
+    State(state): State<AppState>,
+    Path((room, message)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<Option<Uuid>>, ApiError> {
+    let actor = user(&state, bearer(&headers)?)?;
+    let data = state.fixture.data.lock().unwrap();
+    let room = data.rooms.iter().find(|entry| entry.id == room && entry.member(actor).is_some())
+        .ok_or(ApiError(ErrorCode::RoomNotFound))?;
+    let poll = room.messages.iter().find(|item| item.message_id == message)
+        .and_then(|item| item.poll.as_ref()).ok_or(ApiError(ErrorCode::MessageNotFound))?;
+    Ok(Json(poll.votes.iter().find(|vote| vote.user_id == actor).map(|vote| vote.option_id)))
 }
 
 pub(super) async fn inventory(
@@ -347,7 +382,7 @@ pub(super) async fn snapshot(
     let summary = room
         .summary(user)
         .ok_or(ApiError(ErrorCode::RoomNotFound))?;
-    let messages = room.messages[room.messages.len().saturating_sub(limit)..].to_vec();
+    let messages = room.messages[room.messages.len().saturating_sub(limit)..].iter().map(public_message).collect::<Vec<_>>();
     Ok(Json(RoomSnapshot {
         membership_version: data.epoch,
         snapshot_event_seq: summary.head_event_seq,
@@ -401,7 +436,7 @@ pub(super) async fn history(
     } else {
         (start.max(end.saturating_sub(limit)), end)
     };
-    let messages = room.messages[start..end].to_vec();
+    let messages = room.messages[start..end].iter().map(public_message).collect::<Vec<_>>();
     Ok(Json(MessagePage {
         room_id,
         membership_id: summary.membership_id,

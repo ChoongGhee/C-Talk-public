@@ -172,6 +172,17 @@ pub struct MentionView {
     pub end: u32,
 }
 
+impl MentionView {
+    pub fn valid_everyone_token(&self, text: &str) -> bool {
+        self.end.checked_sub(self.start) == Some(9)
+            && text
+                .chars()
+                .skip(self.start as usize)
+                .take(9)
+                .eq("@everyone".chars())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReactionView {
@@ -186,6 +197,10 @@ pub struct PollView {
     pub options: Vec<PollOptionView>,
     pub votes: Vec<VoteView>,
     pub closed_event_seq: Option<Seq>,
+    #[serde(default)]
+    pub anonymous: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub counts: std::collections::BTreeMap<Uuid, u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -240,7 +255,14 @@ pub enum RoomEventBody {
         archived: bool,
     },
     #[serde(rename = "room.updated")]
-    RoomUpdated { name: String, archived: bool },
+    RoomUpdated {
+        name: String,
+        archived: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        announcement: Option<super::RoomAnnouncement>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cover: Option<super::RoomCover>,
+    },
     #[serde(rename = "room.members.changed")]
     MembersChanged {
         added: Vec<MemberView>,
@@ -258,6 +280,8 @@ pub enum RoomEventBody {
         user_id: Uuid,
         reaction_id: String,
         active: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_author_id: Option<Uuid>,
     },
     #[serde(rename = "poll.vote.changed")]
     PollVoteChanged {
@@ -270,4 +294,10 @@ pub enum RoomEventBody {
         message_id: Uuid,
         closed_event_seq: Seq,
     },
+}
+
+impl RoomEventBody {
+    pub fn is_anonymous_poll_update(&self) -> bool {
+        matches!(self, Self::MessageUpdated { message } if message.poll.as_ref().is_some_and(|poll| poll.anonymous))
+    }
 }

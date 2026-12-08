@@ -154,6 +154,9 @@ use ctalk_protocol::{CacheRange, MessageKind, ReadState, RoomEventBody, RoomKind
 
 fn summary(room_id: Uuid, membership_id: Uuid, head: i64) -> RoomSummary {
     RoomSummary {
+        announcement: None,
+        cover: None,
+        everyone_mentions: true,
         room_id,
         membership_id,
         kind: RoomKind::Group,
@@ -245,6 +248,189 @@ fn events(room_id: Uuid, membership_id: Uuid, events: Vec<RoomEvent>) -> Change 
         read_state: None,
         live: true,
     }
+}
+
+#[tokio::test]
+async fn live_notices_target_everyone_and_ignore_replayed_or_own_reactions() {
+    use crate::NoticeKind;
+    use ctalk_protocol::MentionView;
+
+    let root = tempfile::tempdir().unwrap();
+    let owner = Uuid::new_v4();
+    let room = Uuid::new_v4();
+    let member = Uuid::new_v4();
+    let cache = Cache::open(
+        root.path().join("notice.sqlite3"),
+        "scope".into(),
+        owner,
+        200,
+    )
+    .await
+    .unwrap();
+    init(&cache, summary(room, member, 0), 0).await;
+    let mut all = message(room, 1);
+    all.text = Some("@everyone".into());
+    all.mentions.push(MentionView {
+        user_id: Uuid::nil(),
+        start: 0,
+        end: 9,
+    });
+    let sender = all.sender_id;
+    let result = cache
+        .write(Seq(1), events(room, member, vec![event(all, 1)]))
+        .await
+        .unwrap();
+    assert_eq!(result.notices[0].kind, NoticeKind::Mention);
+    assert_eq!(result.notices[0].message_seq, Some(Seq(1)));
+
+    let target = Uuid::new_v4(); // The message author is known from the event even when its body has been evicted.
+    let reaction = |seq, actor| RoomEvent {
+        event_id: Uuid::new_v4(),
+        room_id: room,
+        event_seq: Seq(seq),
+        actor_user_id: Some(actor),
+        command_id: None,
+        occurred_at: String::new(),
+        payload: RoomEventBody::ReactionChanged {
+            message_id: target,
+            user_id: actor,
+            reaction_id: "heart".into(),
+            active: true,
+            target_author_id: Some(owner),
+        },
+    };
+    let other = reaction(2, sender);
+    let applied = cache
+        .write(Seq(1), events(room, member, vec![other.clone()]))
+        .await
+        .unwrap();
+    assert_eq!(applied.notices.len(), 1);
+    assert_eq!(applied.notices[0].kind, NoticeKind::Reaction);
+    assert!(applied.notices[0].message_seq.is_none());
+    let replay = cache
+        .write(
+            Seq(1),
+            events(room, member, vec![other, reaction(3, owner)]),
+        )
+        .await
+        .unwrap();
+    assert!(replay.notices.is_empty());
+    let historical = Change::Events {
+        room_id: room,
+        membership_id: member,
+        events: vec![reaction(4, sender)],
+        read_state: None,
+        live: false,
+    };
+    assert!(cache
+        .write(Seq(1), historical)
+        .await
+        .unwrap()
+        .notices
+        .is_empty());
+    cache.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn room_details_preserve_legacy_updates_and_persist_clear() {
+    use ctalk_protocol::{RoomAnnouncement, RoomCover};
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("account.sqlite3");
+    let user = Uuid::new_v4();
+    let room = Uuid::new_v4();
+    let member = Uuid::new_v4();
+    let cache = Cache::open(path.clone(), "scope".into(), user, 200)
+        .await
+        .unwrap();
+    init(&cache, summary(room, member, 0), 0).await;
+    let updated = |sequence, payload| RoomEvent {
+        event_id: Uuid::new_v4(),
+        room_id: room,
+        event_seq: Seq(sequence),
+        actor_user_id: Some(user),
+        command_id: None,
+        occurred_at: "2026-12-01T00:00:00.000Z".into(),
+        payload,
+    };
+    let details = |text, jpeg| RoomEventBody::RoomUpdated {
+        name: "fixture".into(),
+        archived: false,
+        announcement: Some(RoomAnnouncement { text }),
+        cover: Some(RoomCover { jpeg }),
+    };
+    let legacy = serde_json::from_str(
+        r#"{"kind":"room.updated","data":{"name":"renamed","archived":false}}"#,
+    )
+    .unwrap();
+    cache
+        .write(
+            Seq(1),
+            events(
+                room,
+                member,
+                vec![
+                    updated(
+                        1,
+                        details(Some("Meeting".into()), Some("fixture-cover".into())),
+                    ),
+                    updated(2, legacy),
+                ],
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        cache.rooms().await.unwrap().rooms[0].announcement,
+        Some(RoomAnnouncement {
+            text: Some("Meeting".into())
+        })
+    );
+    assert_eq!(
+        cache.rooms().await.unwrap().rooms[0].cover,
+        Some(RoomCover {
+            jpeg: Some("fixture-cover".into())
+        })
+    );
+
+    let mut latest = summary(room, member, 4);
+    latest.name = "Latest room name".into();
+    latest.announcement = Some(RoomAnnouncement { text: None });
+    latest.cover = Some(RoomCover { jpeg: None });
+    cache
+        .write(
+            Seq(1),
+            Change::Inventory(Rooms {
+                membership_version: Seq(1),
+                rooms: vec![latest],
+            }),
+        )
+        .await
+        .unwrap();
+    cache
+        .write(
+            Seq(1),
+            events(
+                room,
+                member,
+                vec![updated(
+                    3,
+                    details(Some("Older".into()), Some("older-cover".into())),
+                )],
+            ),
+        )
+        .await
+        .unwrap();
+    cache.shutdown().await.unwrap();
+    let reopened = Cache::open(path, "scope".into(), user, 200).await.unwrap();
+    let rooms = reopened.rooms().await.unwrap();
+    assert_eq!(rooms.rooms[0].name, "Latest room name");
+    assert_eq!(rooms.rooms[0].cover, Some(RoomCover { jpeg: None }));
+    assert_eq!(
+        rooms.rooms[0].announcement,
+        Some(RoomAnnouncement { text: None })
+    );
+    reopened.shutdown().await.unwrap();
 }
 
 #[tokio::test]

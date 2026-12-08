@@ -11,12 +11,16 @@ import {
   type ReactionSummary,
 } from './bridge'
 import { emojiById, ReactionPicker, useReactionPreferences } from './reactions'
+import { CustomEmojiGlyph, customEmojiReaction, useCustomEmoji } from './customEmoji'
 import { useChat } from './store'
 import { PollCard } from './Poll'
-import { MessageText, SearchMarkedText } from './MessageText'
+import { MessageText } from './MessageText'
 import { isEmojiOnly } from './emojiText'
-import { ReadReceipt } from './ReadReceipt'
+import { PeopleList, PeoplePopover } from './PeoplePopover'
+import { ReadReceipt, readParticipants } from './ReadReceipt'
 import { canRespondToMessage, replyToMessage } from './messageActions'
+import { LinkPreview } from './LinkPreview'
+import { isVisualAttachment } from './attachmentTransfer'
 
 export const deliveryLabels = {
   pending: '전송 대기',
@@ -92,13 +96,26 @@ const MessageContent = memo(function MessageContent({ message, userId, searchTer
   userId?: string
   searchTerm?: string
 }) {
+  const catalog = useCustomEmoji()?.catalog
+  const native = useChat((state) => state.native)
   if (message.isPoll) return <PollCard message={message} />
-  const emoji = !message.deleted && !message.mentions.length && !message.attachments?.length && isEmojiOnly(message.text)
-  return <div className={emoji ? 'emoji-content' : 'bubble'}>
+  const emojiText = catalog?.size && message.text.includes(':ctalk/')
+    ? message.text.replace(/:ctalk\/([a-z0-9][a-z0-9_-]{1,23}):/g, (token, name: string) => catalog.has(name) ? '🙂' : token)
+    : message.text
+  const emoji = !message.deleted && !message.mentions.length && !message.attachments?.length && isEmojiOnly(emojiText)
+  const body = message.text && <MessageText message={message} userId={userId} searchTerm={searchTerm} />
+  const visual = message.attachments?.filter(isVisualAttachment) ?? []
+  const files = visual.length ? message.attachments?.filter((file) => !isVisualAttachment(file)) : message.attachments
+  const content = <>
     {message.replyTo && <ReplyQuote roomId={message.roomId} id={message.replyTo} />}
-    {emoji ? <span className="emoji-message"><SearchMarkedText text={message.text} searchTerm={searchTerm} /></span>
-      : message.text && <MessageText message={message} userId={userId} searchTerm={searchTerm} />}
-    <MessageAttachments message={message} />
+    {emoji ? <span className="emoji-message">{body}</span> : body}
+    {native && !message.deleted && !message.system && !emoji && <LinkPreview text={message.text} />}
+    <MessageAttachments message={message} files={files} />
+  </>
+  if (!visual.length) return <div className={emoji ? 'emoji-content' : 'bubble'}>{content}</div>
+  return <div className="message-media">
+    {(message.replyTo || body || Boolean(files?.length)) && <div className="bubble">{content}</div>}
+    <MessageAttachments message={message} files={visual} visual />
   </div>
 })
 
@@ -123,19 +140,15 @@ export const MessageRow = memo(function MessageRow({
 }) {
   const userId = useChat((state) => state.user?.id)
   const readLabel = useChat((state) => {
-    if (message.senderId !== state.user?.id || message.delivery !== 'sent' || message.imported || message.deleted) return null
+    if (!message.senderId || message.delivery !== 'sent' || message.imported || message.deleted) return null
     const room = state.rooms.find((item) => item.id === message.roomId)
     if (!room?.memberReads || room.selfChat) return null
-    const peers = room.memberReads.filter((reader) => reader.userId !== state.user?.id)
-    if (!peers.length) return null
-    const unreadAt = (position: Message['position']) => {
-      const sequence = BigInt(position)
-      return peers.filter((reader) => BigInt(reader.lastReadMessageSeq) < sequence).length
-    }
-    const unread = unreadAt(message.position)
-    if (nextSentPosition !== undefined && unread === unreadAt(nextSentPosition)) return null
-    if (!unread) return '읽음'
-    return room.kind === 'direct' ? '안 읽음' : unread
+    const { readCount, unread } = readParticipants(room.memberReads, message.senderId, message.position)
+    if (!readCount && !unread.length) return null
+    if (nextSentPosition !== undefined
+      && unread.length === readParticipants(room.memberReads, message.senderId, nextSentPosition).unread.length) return null
+    if (!unread.length) return '읽음'
+    return room.kind === 'direct' ? '안 읽음' : unread.length
   })
   const highlight = useChat((state) => state.highlight?.id === message.id ? state.highlight : null)
   const reactionChange = useChat(
@@ -149,6 +162,7 @@ export const MessageRow = memo(function MessageRow({
   const [localChange, setLocalChange] = useState(0)
   const [error, setError] = useState('')
   const pendingClick = useRef(false)
+  const followReaction = useRef<{ id: string; generation: number; highlight: ReturnType<typeof useChat.getState>['highlight'] } | null>(null)
   const article = useRef<HTMLElement>(null)
   const surface = useRef<HTMLDivElement>(null)
   const toolbar = useRef<HTMLDivElement>(null)
@@ -256,6 +270,20 @@ export const MessageRow = memo(function MessageRow({
     }
   }, [enabled, message.roomId, message.id, reactionChange, localChange])
 
+  useLayoutEffect(() => {
+    const follow = followReaction.current
+    if (!follow || !summary.some(({ reaction, members }) =>
+      reaction === follow.id && members.some(({ id }) => id === userId))) return
+    followReaction.current = null
+    const state = useChat.getState()
+    const head = state.rooms.find(({ id }) => id === message.roomId)?.headMessageSeq
+    if (state.generation === follow.generation && (!state.highlight || state.highlight === follow.highlight)
+      && !state.after && state.rows.at(-1)?.id === message.id
+      && (!head || BigInt(message.position) >= BigInt(head))) {
+      useChat.setState({ bottomTarget: { messageId: message.id } })
+    }
+  }, [summary, userId, message])
+
   const active = new Set(
     summary
       .filter((group) => group.members.some((member) => member.id === userId))
@@ -268,8 +296,12 @@ export const MessageRow = memo(function MessageRow({
     if (!enabled || pendingClick.current) return
     pendingClick.current = true
     setError('')
+    const { generation, highlight, rows, after } = useChat.getState()
+    followReaction.current = null
     try {
-      await messenger.toggleReaction(message.roomId, message.id, id)
+      const result = await messenger.toggleReaction(message.roomId, message.id, id)
+      const added = result === true || (typeof result === 'string' && !active.has(id))
+      if (added && !after && rows.at(-1)?.id === message.id) followReaction.current = { id, generation, highlight }
       setLocalChange((value) => value + 1)
     } catch (cause) {
       setError(errorMessage(cause))
@@ -346,34 +378,31 @@ export const MessageRow = memo(function MessageRow({
             {(showTime || readLabel !== null) && <div className="message-meta">
               {showTime && <time>{sentTime}</time>}
               {showTime && showDelivery && <small data-delivery={message.delivery}>{deliveryLabels[message.delivery]}</small>}
-              {readLabel !== null && <ReadReceipt roomId={message.roomId} position={message.position} label={readLabel} />}
+              {readLabel !== null && message.senderId && <ReadReceipt roomId={message.roomId} position={message.position}
+                senderId={message.senderId} label={readLabel} />}
             </div>}
           </div>
           <div className="reaction-line" aria-label="메시지 반응">
             {summary.map((group) => {
               const emoji = emojiById.get(group.reaction)
+              const custom = group.reaction.startsWith(customEmojiReaction)
+                ? group.reaction.slice(customEmojiReaction.length) : null
+              const label = emoji?.label ?? custom
               const count = group.members.length
-              if (!emoji || !count) return null
-              const names = group.members
-                .map((member) => member.name)
-                .join(', ')
+              if (!label || !count) return null
               return (
-                <button
-                  className={
-                    'reaction-chip ' +
-                    (active.has(group.reaction) ? 'mine' : '')
-                  }
-                  key={group.reaction}
-                  data-reaction={group.reaction}
-                  aria-pressed={active.has(group.reaction)}
-                  aria-label={[emoji.label, count + '명', names].join(' · ')}
-                  title={names}
-                  disabled={!live}
-                  onClick={() => void toggle(group.reaction)}
-                >
-                  <span>{emoji.emoji}</span>
-                  <b>{count}</b>
-                </button>
+                <PeoplePopover key={group.reaction} label={label + ' 반응 참여자'} button={{
+                  className: 'reaction-chip' + (active.has(group.reaction) ? ' mine' : ''),
+                  'data-reaction': group.reaction,
+                  'aria-pressed': active.has(group.reaction),
+                  'aria-label': label + ' · ' + count + '명',
+                  disabled: !live,
+                  onClick: () => void toggle(group.reaction),
+                  children: <>{custom ? <CustomEmojiGlyph name={custom} fallback="◇" /> : <span>{emoji?.emoji}</span>}<b>{count}</b></>,
+                }}>
+                  <strong>{label} · {count}명</strong>
+                  <PeopleList members={group.members} />
+                </PeoplePopover>
               )
             })}
             {error && (
