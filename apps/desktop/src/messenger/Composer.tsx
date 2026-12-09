@@ -15,11 +15,13 @@ import type { DirectorySnapshot } from './MemberDirectory'
 import { PollComposer } from './Poll'
 import { EmojiPalette } from './reactions'
 import { PickerPopover } from './PickerPopover'
+import { useCustomEmoji, type CustomContentKind } from './customEmoji'
 import { noMentions, useChat } from './store'
 import { AttachmentDraftList } from './Attachments'
 import { clipboardImages, isGif, nativeClipboardGif } from './attachmentTransfer'
 
 type TextSelection = { start: number; end: number; direction: 'forward' | 'backward' | 'none' }
+type PickerSelection = TextSelection & { mode: CustomContentKind; roomId: string }
 type SlashCommand = {
   name: string
   alias?: string
@@ -39,6 +41,8 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
   const direct = useChat((state) => state.directDrafts[peerId])
   const attachmentKey = peer ? 'peer:' + peer.member.userId : roomId
   const attachments = useChat((state) => state.attachmentDrafts[attachmentKey])
+  const gif = useChat((state) => state.gifSends[attachmentKey])
+  const gifsAvailable = useCustomEmoji()?.gifsAvailable
   const native = useChat((state) => state.native)
   const hasAttachments = Boolean(attachments?.files.length)
   const picking = useRef<HTMLInputElement>(null)
@@ -63,11 +67,14 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
   const clearReply = useChat((state) => state.reply)
   const input = useRef<HTMLTextAreaElement>(null)
   const emojiButton = useRef<HTMLButtonElement>(null)
+  const gifButton = useRef<HTMLButtonElement>(null)
   const pickerId = useId()
   const composing = useRef(false)
   const busy = useRef(false)
   const [sending, setSending] = useState(false)
-  const [emojiSelection, setEmojiSelection] = useState<TextSelection | null>(null)
+  const [selection, setSelection] = useState<PickerSelection | null>(null)
+  const picker = selection?.roomId === roomId ? selection : null
+  const pickerAnchor = picker?.mode === 'gif' ? gifButton.current : emojiButton.current
   const [poll, setPoll] = useState<{ commandText?: string } | null>(null)
   const [error, setError] = useState('')
   const [caret, setCaret] = useState(text.length)
@@ -78,7 +85,7 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
     (range) => range.start < caret && caret <= range.end,
   )
   const match =
-    room && !poll && !emojiSelection && !dismissed &&
+    room && !poll && !picker && !dismissed &&
     !selectedRange &&
     text.slice(0, caret).match(/(?:^|\s)@([^\s@]*)$/u)
   const needle = match ? match[1].toLowerCase() : ''
@@ -93,7 +100,7 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
   ]
   const availableCommands = commands.filter((command) => command.run)
   const typedCommand = /^[ \t]*\/([\p{L}\p{N}_-]*)[ \t]*$/u.exec(text)?.[1].toLowerCase()
-  const commandQuery = !poll && !emojiSelection && !dismissed && !direct?.attempt && !hasAttachments && caret === text.length ? typedCommand : undefined
+  const commandQuery = !poll && !picker && !dismissed && !direct?.attempt && !hasAttachments && caret === text.length ? typedCommand : undefined
   const commandMatches = commandQuery === undefined ? [] : availableCommands.filter(
     ({ name, alias }) => name.startsWith(commandQuery) || alias?.startsWith(commandQuery),
   )
@@ -166,15 +173,24 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
     if (!canSend || composing.current || busy.current || attachments?.sending || attachments?.attempt) return
     setDismissed(true)
     setCandidate(null)
-    setEmojiSelection(null)
+    setSelection(null)
     setPoll({ commandText: fromCommand || typedCommand === 'poll' || typedCommand === '투표' ? text : undefined })
   }
 
-  function closeEmoji(restore = true) {
-    if (!emojiSelection) return
-    setEmojiSelection(null)
+  function closePicker(restore = true) {
+    if (!picker) return
+    setSelection(null)
     if (restore) input.current?.focus({ preventScroll: true })
-    input.current?.setSelectionRange(emojiSelection.start, emojiSelection.end, emojiSelection.direction)
+    input.current?.setSelectionRange(picker.start, picker.end, picker.direction)
+  }
+
+  function openPicker(mode: CustomContentKind) {
+    const field = input.current
+    if (!field || composing.current || busy.current) return
+    if (picker?.mode === mode) closePicker()
+    else setSelection({
+      mode, roomId, start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection,
+    })
   }
 
   function closePoll(published = false) {
@@ -193,7 +209,7 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
   }
 
   async function transmit() {
-    if (!canSend || composing.current || busy.current || attachments?.sending || (!text.trim() && !hasAttachments) || oversized) return
+    if (!canSend || composing.current || busy.current || gif?.sending || attachments?.sending || (!text.trim() && !hasAttachments) || oversized) return
     if (hasAttachments) {
       trace('message_send')
       await useChat.getState().sendAttachments(attachmentKey, roomId, text)
@@ -221,6 +237,7 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
   }
 
   const canAttach = native && canSend && !sending && !direct?.attempt && !attachments?.sending && !attachments?.attempt && !poll
+  const canSendGif = canAttach && !gif?.sending && !direct?.sending
   const retrying = (!attachments?.sending && (attachments?.attempt || (hasAttachments && attachments?.error)))
     || (direct?.attempt && !direct.sending)
   function attach(files: File[], fromClipboard = false) {
@@ -233,6 +250,12 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
       {direct?.attempt && !direct.sending && <p className="empty peer-send-status" role="status">
         전송 결과를 확인하지 못했습니다. 다시 시도하면 같은 요청을 확인합니다.
       </p>}
+      {gif?.sending && <p className="empty peer-send-status" role="status">GIF 전송 중…</p>}
+      {gif?.error && <div className="gif-send-error">
+        <small className="error" role="alert">{gif.error}</small>
+        {gif.attempt && <button className="secondary" type="button" disabled={!canSendGif}
+          onClick={() => void useChat.getState().sendGif(attachmentKey, roomId)}>GIF 전송 다시 확인</button>}
+      </div>}
       {(error || direct?.error || attachments?.error || oversized) && (
         <p className="error" role="alert">
           {oversized
@@ -447,37 +470,27 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
                 </button>
               </>
             )}
-                <button
-                  type="button"
-                  className="icon"
-                  title="이모지 입력"
-                  aria-label="이모지 입력"
-                  ref={emojiButton}
-                  aria-haspopup="dialog"
-                  aria-expanded={Boolean(emojiSelection)}
-                  aria-controls={emojiSelection ? pickerId : undefined}
-                  disabled={sending || Boolean(attachments?.attempt)}
-                  onPointerDown={(event) => { if (composing.current) event.preventDefault() }}
-                  onClick={() => {
-                    const field = input.current
-                    if (!field || composing.current || busy.current) return
-                    if (emojiSelection) closeEmoji()
-                    else setEmojiSelection({
-                      start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection,
-                    })
-                  }}
-                >
-                  <Smile />
-                </button>
           </div>
           <div>
             <span className="send-hint">Shift + Enter 줄바꿈</span>
+            {gifsAvailable && <button type="button" className="icon gif-button" title="GIF 보내기" aria-label="GIF 보내기"
+              ref={gifButton} aria-haspopup="dialog" aria-expanded={picker?.mode === 'gif'}
+              aria-controls={picker?.mode === 'gif' ? pickerId : undefined}
+              disabled={!canSendGif || Boolean(gif?.attempt)}
+              onPointerDown={(event) => { if (composing.current) event.preventDefault() }}
+              onClick={() => openPicker('gif')}>GIF</button>}
+            <button type="button" className="icon" title="이모지 입력" aria-label="이모지 입력"
+              ref={emojiButton} aria-haspopup="dialog" aria-expanded={picker?.mode === 'emoji'}
+              aria-controls={picker?.mode === 'emoji' ? pickerId : undefined}
+              disabled={sending || Boolean(direct?.attempt || attachments?.attempt)}
+              onPointerDown={(event) => { if (composing.current) event.preventDefault() }}
+              onClick={() => openPicker('emoji')}><Smile /></button>
             <button
               className="send-btn"
               aria-label={retrying ? '전송 다시 시도' : '메시지 전송'}
               aria-busy={sending || Boolean(direct?.sending || attachments?.sending)}
               title="메시지 전송 (Enter)"
-              disabled={(!canSend && !exactCommand) || sending || direct?.sending || attachments?.sending || (!text.trim() && !hasAttachments) || oversized}
+              disabled={(!canSend && !exactCommand) || sending || gif?.sending || direct?.sending || attachments?.sending || (!text.trim() && !hasAttachments) || oversized}
               onClick={() => exactCommand ? runCommand(exactCommand) : void transmit()}
             >
               <SendHorizontal size={16} />
@@ -490,12 +503,17 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
           close={() => closePoll()}
           submitted={() => closePoll(true)}
         />}
-        {emojiSelection && emojiButton.current && <PickerPopover anchor={emojiButton.current}
-          id={pickerId} label="이모지 입력" close={closeEmoji}>
-          <EmojiPalette choose={(item) => {
-            if (item.kind !== 'emoji') return
-            setEmojiSelection(null)
-            insert(item.emoji, emojiSelection.start, emojiSelection.end)
+        {picker && pickerAnchor && <PickerPopover key={picker.mode} anchor={pickerAnchor}
+          id={pickerId} label={picker.mode === 'gif' ? 'GIF 보내기' : '이모지 입력'} close={closePicker}>
+          <EmojiPalette mode={picker.mode} choose={(item) => {
+            if (item.kind === 'gif') {
+              if (!canSendGif) return
+              closePicker()
+              void useChat.getState().sendGif(attachmentKey, roomId, item.name)
+            } else {
+              setSelection(null)
+              insert(item.emoji, picker.start, picker.end)
+            }
           }} />
         </PickerPopover>}
       </div>

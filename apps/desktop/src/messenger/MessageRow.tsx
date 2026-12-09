@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Ellipsis, MessageSquareMore, Reply, SmilePlus } from 'lucide-react'
 import { isMenuKey, type MenuAnchor } from '../ContextMenu'
 import { Avatar } from './Avatar'
@@ -10,8 +10,9 @@ import {
   type Message,
   type ReactionSummary,
 } from './bridge'
-import { emojiById, ReactionPicker, useReactionPreferences } from './reactions'
-import { CustomEmojiGlyph, customEmojiReaction, useCustomEmoji } from './customEmoji'
+import { customReactionName, EmojiPalette, emojiById, ReactionGlyph, reactionLabel, useReactionPreferences } from './reactions'
+import { useCustomEmoji } from './customEmoji'
+import { PickerPopover } from './PickerPopover'
 import { useChat } from './store'
 import { PollCard } from './Poll'
 import { MessageText } from './MessageText'
@@ -159,6 +160,9 @@ export const MessageRow = memo(function MessageRow({
   const native = useChat((state) => state.native)
   const [summary, setSummary] = useState<ReactionSummary[]>([])
   const [picker, setPicker] = useState(false)
+  const pickerId = useId()
+  const pickerButton = useRef<HTMLButtonElement>(null)
+  const emojiCatalog = useCustomEmoji()?.catalog
   const [localChange, setLocalChange] = useState(0)
   const [error, setError] = useState('')
   const pendingClick = useRef(false)
@@ -174,7 +178,17 @@ export const MessageRow = memo(function MessageRow({
   const showDelivery = own && !message.imported
   const showTime = groupEnd || (showDelivery && message.delivery !== 'sent')
   const sentTime = time.format(message.sentAt)
-  const showTools = (hovered || keyboard) && !dismissed && !editor && !picker
+  const pickerOpen = picker && enabled && live && !editor
+  const showTools = !editor && (pickerOpen || ((hovered || keyboard) && !dismissed))
+
+  useEffect(() => { if (picker && !pickerOpen) setPicker(false) }, [picker, pickerOpen])
+  function closePicker(restore: boolean) {
+    setPicker(false)
+    if (restore && pickerButton.current?.isConnected) {
+      setKeyboard(true)
+      pickerButton.current.focus({ preventScroll: true })
+    }
+  }
   const leaveTools = (target: EventTarget | null) => {
     if (target instanceof Node && (surface.current?.contains(target) || toolbar.current?.contains(target))) return
     setHovered(false)
@@ -384,12 +398,9 @@ export const MessageRow = memo(function MessageRow({
           </div>
           <div className="reaction-line" aria-label="메시지 반응">
             {summary.map((group) => {
-              const emoji = emojiById.get(group.reaction)
-              const custom = group.reaction.startsWith(customEmojiReaction)
-                ? group.reaction.slice(customEmojiReaction.length) : null
-              const label = emoji?.label ?? custom
+              const label = reactionLabel(group.reaction)
               const count = group.members.length
-              if (!label || !count) return null
+              if (!count) return null
               return (
                 <PeoplePopover key={group.reaction} label={label + ' 반응 참여자'} button={{
                   className: 'reaction-chip' + (active.has(group.reaction) ? ' mine' : ''),
@@ -398,7 +409,7 @@ export const MessageRow = memo(function MessageRow({
                   'aria-label': label + ' · ' + count + '명',
                   disabled: !live,
                   onClick: () => void toggle(group.reaction),
-                  children: <>{custom ? <CustomEmojiGlyph name={custom} fallback="◇" /> : <span>{emoji?.emoji}</span>}<b>{count}</b></>,
+                  children: <><ReactionGlyph id={group.reaction} /><b>{count}</b></>,
                 }}>
                   <strong>{label} · {count}명</strong>
                   <PeopleList members={group.members} />
@@ -421,26 +432,32 @@ export const MessageRow = memo(function MessageRow({
           title={enabled ? undefined : '공통 메시지 ID를 확인할 수 없습니다.'}
         >
           {quick.map((id) => {
-            const emoji = emojiById.get(id)!
+            const label = reactionLabel(id)
+            const name = customReactionName(id)
+            const available = emojiById.has(id) || Boolean(name && emojiCatalog?.has(name))
             return (
               <button
                 key={id}
-                title={emoji.label}
-                aria-label={emoji.label + ' 빠른 반응'}
-                disabled={!enabled || !live}
+                title={label}
+                aria-label={label + ' 빠른 반응'}
+                disabled={!enabled || !live || !available}
                 aria-pressed={active.has(id)}
                 onClick={() => void toggle(id)}
               >
-                {emoji.emoji}
+                <ReactionGlyph id={id} />
               </button>
             )
           })}
           <button
+            ref={pickerButton}
             className="tool-sep"
             title="전체 리액션"
             aria-label="전체 리액션"
+            aria-haspopup="dialog"
+            aria-expanded={pickerOpen}
+            aria-controls={pickerOpen ? pickerId : undefined}
             disabled={!enabled || !live}
-            onClick={() => setPicker(true)}
+            onClick={() => { if (pickerOpen) closePicker(true); else setPicker(true) }}
           >
             <SmilePlus />
           </button>
@@ -469,16 +486,14 @@ export const MessageRow = memo(function MessageRow({
             <Ellipsis />
           </button>
         </div>
-        {picker && (
-          <ReactionPicker
-            active={active}
-            close={() => setPicker(false)}
-            choose={(id) => {
-              setPicker(false)
-              void toggle(id)
-            }}
-          />
-        )}
+        {pickerOpen && pickerButton.current && <PickerPopover anchor={pickerButton.current}
+          id={pickerId} label="전체 리액션" close={closePicker}>
+          <EmojiPalette active={active} choose={(item) => {
+            if (item.kind !== 'emoji') return
+            closePicker(true)
+            void toggle(item.id)
+          }} />
+        </PickerPopover>}
       </article>
     </div>
   )

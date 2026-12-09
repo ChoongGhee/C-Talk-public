@@ -1930,6 +1930,19 @@ mark.search-match {
   width: 27px;
   height: 25px;
 }
+.compose-actions .gif-button {
+  width: 32px;
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: .03em;
+}
+.gif-send-error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-bottom: 5px;
+}
 .send-hint {
   font-size: 10px;
   color: var(--faint);

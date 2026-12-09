@@ -41,6 +41,7 @@ export type PeerSelection = { member: DirectoryMember } & (
 )
 type DirectDraft = { text: string; attempt?: TrackedCommand; sending?: boolean; error?: string }
 type AttachmentDraft = { files: DraftAttachment[]; roomId?: string; sending?: boolean; attempt?: TrackedCommand; error?: string }
+type GifSend = { name: string; attempt?: TrackedCommand; sending?: boolean; error?: string }
 type MessageJump = { stillActive?: () => boolean; takeFocus?: () => boolean; searchTerm?: string }
 
 type Store = {
@@ -66,6 +67,7 @@ type Store = {
   drafts: Record<string, string>
   directDrafts: Record<string, DirectDraft>
   attachmentDrafts: Record<string, AttachmentDraft | undefined>
+  gifSends: Record<string, GifSend | undefined>
   draftMentions: Record<string, Mention[]>
   notice: Notice | null
   replies: Record<string, Message | undefined>
@@ -81,6 +83,7 @@ type Store = {
   addAttachments: (key: string, files: File[], fromClipboard?: boolean) => void
   removeAttachment: (key: string, id: string) => void
   sendAttachments: (key: string, roomId: string, text: string) => Promise<void>
+  sendGif: (key: string, roomId: string, name?: string) => Promise<void>
   loadOlder: () => Promise<void>
   loadNewer: () => Promise<void>
   network: (snapshot: NetworkUpdate['snapshot']) => void
@@ -215,6 +218,7 @@ export const useChat = create<Store>((set, get) => ({
   drafts: {},
   directDrafts: {},
   attachmentDrafts: {},
+  gifSends: {},
   draftMentions: {},
   notice: null,
   replies: {},
@@ -294,7 +298,7 @@ export const useChat = create<Store>((set, get) => ({
     if (reset) {
       readThrough = null
       set({ ...settings, ...resetTimeline(), roomId: '', peer: null, generation: previous.generation + 1,
-        ...(accountChanged ? { drafts: {}, directDrafts: {}, attachmentDrafts: {}, draftMentions: {}, replies: {} } : {}) })
+        ...(accountChanged ? { drafts: {}, directDrafts: {}, attachmentDrafts: {}, gifSends: {}, draftMentions: {}, replies: {} } : {}) })
     } else {
       set(settings)
       if (previous.roomId && !previous.rooms.length) {
@@ -597,6 +601,75 @@ export const useChat = create<Store>((set, get) => ({
       }
     } catch (cause) {
       update({ sending: false, error: errorMessage(cause) })
+    }
+  },
+  async sendGif(key, roomId, name) {
+    const state = get()
+    const account = state.user?.id
+    const peer = !roomId && state.peer?.phase === 'new' ? state.peer.member : undefined
+    const previous = state.gifSends[key]
+    const retry = name === undefined
+    const chosen = name ?? previous?.name
+    if (!state.native || !state.online || !account || (!roomId && !peer) || !chosen
+      || previous?.sending || (retry ? !previous?.attempt : Boolean(previous?.attempt))) return
+
+    const createMessage = (target: string) => trackedCommand(target, 'message.gif.create', {
+      name: chosen, messageId: crypto.randomUUID(), replyToMessageId: state.replies[target]?.id ?? null,
+    })
+    let attempt = previous?.attempt ?? (peer
+      ? trackedCommand(null, 'room.create', { kind: 'direct', memberIds: [peer.userId] })
+      : createMessage(roomId))
+    const current = () => get().user?.id === account
+    const update = (next?: GifSend) => {
+      if (current()) set(({ gifSends }) => ({ gifSends: { ...gifSends, [key]: next } }))
+    }
+    update({ name: chosen, attempt, sending: true })
+    try {
+      let receipt = await nativeChat.track(attempt, retry)
+      if (!current()) return
+      if (attempt.kind === 'room.create' && receipt?.outcome === 'committed' && receipt.roomId) {
+        const target = receipt.roomId
+        // The room inventory can arrive just after the room-creation ACK.
+        if (!get().rooms.some(({ id }) => id === target)) {
+          await new Promise<void>((resolve) => {
+            const finish = () => { clearTimeout(timer); unsubscribe(); resolve() }
+            const unsubscribe = useChat.subscribe(({ rooms, user }) => {
+              if (user?.id !== account || rooms.some(({ id }) => id === target)) finish()
+            })
+            const timer = window.setTimeout(finish, 2500)
+          })
+        }
+        if (!current()) return
+        if (!get().rooms.some(({ id }) => id === target)) throw new Error('대화방 동기화 후 다시 시도해 주세요.')
+        attempt = createMessage(target)
+        update({ name: chosen, attempt, sending: true })
+        receipt = await nativeChat.track(attempt, false)
+      }
+      if (!current()) return
+      if (receipt?.outcome === 'rejected') {
+        update({ name: chosen, error: 'GIF 전송이 거부되었습니다. ' + (receipt.error?.code ?? '') })
+        return
+      }
+      const target = receipt?.roomId
+      if (receipt?.outcome !== 'committed' || !target || attempt.kind !== 'message.gif.create') {
+        update({ name: chosen, attempt, error: 'GIF 전송 결과를 확인하지 못했습니다.' })
+        return
+      }
+      update()
+      const selected = get()
+      if (peer) {
+        const draft = selected.directDrafts[peer.userId]?.text
+        if (draft && selected.drafts[target] === undefined) {
+          selected.draft(target, draft)
+          setDirectDraft(peer.userId, { text: '' })
+        }
+        if (!selected.roomId && selected.peer?.member.userId === peer.userId) await showPeerRoom(peer, target, true)
+      } else if (selected.roomId === target && selected.generation === state.generation) {
+        if (selected.historical) void selected.select(target, selected.peer?.phase === 'room' ? selected.peer : null)
+        set({ bottomTarget: { messageId: attempt.data.messageId as string, waitForAttachments: true } })
+      }
+    } catch (cause) {
+      update({ name: chosen, attempt, error: errorMessage(cause) })
     }
   },
   async loadOlder() {

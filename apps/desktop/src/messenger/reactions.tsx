@@ -3,7 +3,6 @@ import { invoke } from '@tauri-apps/api/core'
 import { Plus, Search, Star } from 'lucide-react'
 import { create } from 'zustand'
 import catalog from '../../../../crates/messenger-core/reactions.json'
-import { Modal } from '../ui'
 import {
   CatalogImage, CustomEmojiGlyph, customEmojiLimit, customEmojiName, customEmojiReaction,
   customEmojiToken, customGifLimit, useCustomEmoji, type CustomContentKind, type CustomEmoji,
@@ -13,6 +12,21 @@ const defaults = ['thumbs_up', 'heart', 'tada', 'eyes', 'raised_hands']
 const preferenceKey = 'ctalk.quick-reactions'
 export const emojiById = new Map(catalog.map((item) => [item.id, item]))
 const categories = [...new Set(catalog.map((item) => item.category))]
+
+export function customReactionName(id: string) {
+  if (!id.startsWith(customEmojiReaction)) return undefined
+  const name = id.slice(customEmojiReaction.length)
+  return customEmojiName.test(name) ? name : undefined
+}
+
+export function reactionLabel(id: string) {
+  return emojiById.get(id)?.label ?? customReactionName(id) ?? '알 수 없는 이모지'
+}
+
+export function ReactionGlyph({ id }: { id: string }) {
+  const custom = customReactionName(id)
+  return custom ? <CustomEmojiGlyph name={custom} fallback="◇" /> : emojiById.get(id)?.emoji ?? '◇'
+}
 
 function valid(ids: unknown): ids is string[] {
   return (
@@ -250,16 +264,4 @@ function RegisterEmoji({ mode, done, close }: {
         onClick={() => void register()}>{busy ? '등록 중…' : '등록'}</button></div>
     {error && <small role="alert" className="error">{error}</small>}
   </fieldset>
-}
-
-export function ReactionPicker({ active, choose, close }: {
-  active: ReadonlySet<string>
-  choose: (id: string) => void
-  close: () => void
-}) {
-  return (
-    <Modal title="전체 리액션" close={close}>
-      <EmojiPalette active={active} choose={(item) => { if (item.kind === 'emoji') choose(item.id) }} />
-    </Modal>
-  )
 }
