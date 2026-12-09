@@ -114,6 +114,8 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
     if (replyTo) input.current?.focus()
   }, [replyTo])
 
+  useEffect(() => { setSelection(null) }, [roomId])
+
   function insert(
     value: string,
     start = input.current?.selectionStart ?? text.length,

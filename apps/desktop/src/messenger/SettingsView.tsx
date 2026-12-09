@@ -1,6 +1,6 @@
 import { useContext, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import { ArrowLeft, FileInput } from 'lucide-react'
+import { ArrowLeft, Bell, FileInput, Monitor, Smile, Stethoscope, UserRound } from 'lucide-react'
 import { DiagnosticsButton, IconButton } from '../ui'
 import { Avatar, AvatarPhotos, avatarThumbnail } from './Avatar'
 import { errorMessage, type Member } from './bridge'
@@ -96,6 +96,14 @@ function PasswordSettings({ online }: { online: boolean }) {
   </div>
 }
 
+const categories = [
+  { id: 'account', label: '계정', icon: UserRound },
+  { id: 'general', label: '일반', icon: Monitor },
+  { id: 'notifications', label: '알림', icon: Bell },
+  { id: 'reactions', label: '이모지 및 반응', icon: Smile },
+  { id: 'tools', label: '진단 및 대화 이력', icon: Stethoscope },
+] as const
+
 export function SettingsView({ user, native, roomId, close, importHistory, online }: {
   user: Member | null
   native: boolean
@@ -104,7 +112,10 @@ export function SettingsView({ user, native, roomId, close, importHistory, onlin
   importHistory?: () => void
   online: boolean
 }) {
+  const [category, setCategory] = useState<(typeof categories)[number]['id']>(user ? 'account' : native ? 'general' : 'reactions')
   const title = useRef<HTMLHeadingElement>(null)
+  const detail = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => { if (detail.current) detail.current.scrollTop = 0 }, [category])
   useLayoutEffect(() => title.current?.focus({ preventScroll: true }), [])
 
   return (
@@ -118,27 +129,40 @@ export function SettingsView({ user, native, roomId, close, importHistory, onlin
         <IconButton label="대화로 돌아가기" onClick={close}><ArrowLeft /></IconButton>
         <h2 id="settings-title" ref={title} tabIndex={-1}>환경설정</h2>
       </header>
-      <div className="settings-scroll">
-        <div className="settings-content">
-          {user && <section className="settings-section" aria-labelledby="settings-account">
-            <h3 id="settings-account">계정</h3>
-            <div className="person settings-profile">
-              <Avatar member={user} presence={native} />
-              <div><b>{user.name}</b><small>{user.id.toUpperCase()}</small></div>
+      <div className="settings-layout">
+        <nav className="settings-categories" aria-label="환경설정 카테고리">
+          {categories.filter(({ id }) => id === 'account' ? Boolean(user)
+            : native || (id !== 'general' && id !== 'notifications')).map(({ id, label, icon: Icon }) =>
+            <button type="button" key={id} aria-current={category === id ? 'page' : undefined}
+              onClick={() => setCategory(id)}><Icon size={16} aria-hidden="true" /><span>{label}</span></button>)}
+        </nav>
+        <div className="settings-scroll" ref={detail}>
+          <div className="settings-content">
+            <div hidden={category !== 'account'}>
+              {user && <section className="settings-section" aria-labelledby="settings-account">
+                <h3 id="settings-account">계정</h3>
+                <div className="person settings-profile">
+                  <Avatar member={user} presence={native} />
+                  <div><b>{user.name}</b><small>{user.id.toUpperCase()}</small></div>
+                </div>
+                {native && <AvatarSettings user={user} online={online} />}
+                {native && <PasswordSettings online={online} />}
+              </section>}
             </div>
-            {native && <AvatarSettings user={user} online={online} />}
-            {native && <PasswordSettings online={online} />}
-          </section>}
-          {native && <DesktopSettings key={roomId ?? ''} roomId={roomId} />}
-          <QuickReactionsSettings />
-          <section className="settings-section" aria-labelledby="settings-tools">
-            <h3 id="settings-tools">진단 및 대화 이력</h3>
-            <div className="settings-tools">
-              <DiagnosticsButton />
-              {importHistory && <button type="button" className="secondary" disabled={!online}
-                onClick={importHistory}><FileInput size={15} />대화 이력 가져오기</button>}
+            {native && <DesktopSettings key={roomId ?? ''} roomId={roomId}
+              category={category === 'general' || category === 'notifications' ? category : undefined} />}
+            <div hidden={category !== 'reactions'}><QuickReactionsSettings /></div>
+            <div hidden={category !== 'tools'}>
+              <section className="settings-section" aria-labelledby="settings-tools">
+                <h3 id="settings-tools">진단 및 대화 이력</h3>
+                <div className="settings-tools">
+                  <DiagnosticsButton />
+                  {importHistory && <button type="button" className="secondary" disabled={!online}
+                    onClick={importHistory}><FileInput size={15} />대화 이력 가져오기</button>}
+                </div>
+              </section>
             </div>
-          </section>
+          </div>
         </div>
       </div>
     </section>

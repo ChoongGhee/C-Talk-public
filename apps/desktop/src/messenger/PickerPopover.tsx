@@ -58,7 +58,12 @@ export function PickerPopover({ anchor, id, label, close, children }: {
       const action = event.target instanceof Element && event.target.closest(
         'button, a, input, textarea, select, label, [tabindex], [contenteditable]',
       )
-      dismiss(!action)
+      dismiss(false)
+      if (!action) requestAnimationFrame(() => {
+        // Let the native pointer focus action finish before restoring the trigger.
+        if (anchor.isConnected && (document.activeElement === document.body
+          || popup.contains(document.activeElement))) dismiss(true)
+      })
     }
     const focus = (event: FocusEvent) => {
       if (outside(event.target)) dismiss(false)

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { Plus, Search, Star } from 'lucide-react'
 import { create } from 'zustand'
@@ -7,6 +7,7 @@ import {
   CatalogImage, CustomEmojiGlyph, customEmojiLimit, customEmojiName, customEmojiReaction,
   customEmojiToken, customGifLimit, useCustomEmoji, type CustomContentKind, type CustomEmoji,
 } from './customEmoji'
+import { PickerPopover } from './PickerPopover'
 
 const defaults = ['thumbs_up', 'heart', 'tada', 'eyes', 'raised_hands']
 const preferenceKey = 'ctalk.quick-reactions'
@@ -33,7 +34,7 @@ function valid(ids: unknown): ids is string[] {
     Array.isArray(ids) &&
     ids.length === 5 &&
     new Set(ids).size === 5 &&
-    ids.every((id) => typeof id === 'string' && emojiById.has(id))
+    ids.every((id) => typeof id === 'string' && (emojiById.has(id) || customReactionName(id) !== undefined))
   )
 }
 
@@ -51,13 +52,15 @@ function storedReactions() {
 
 export const useReactionPreferences = create<{
   quick: string[]
-  save: (ids: string[]) => void
+  save: (ids: string[]) => boolean
 }>((set) => ({
   quick: storedReactions(),
   save(ids) {
-    if (!valid(ids)) return
-    localStorage.setItem(preferenceKey, JSON.stringify(ids))
+    if (!valid(ids)) return false
+    try { localStorage.setItem(preferenceKey, JSON.stringify(ids)) }
+    catch { return false }
     set({ quick: ids })
+    return true
   },
 }))
 
@@ -65,40 +68,42 @@ export function QuickReactionsSettings() {
   const saved = useReactionPreferences((state) => state.quick)
   const save = useReactionPreferences((state) => state.save)
   const [choices, setChoices] = useState(saved)
+  const [selected, setSelected] = useState<{ index: number; anchor: HTMLButtonElement }>()
+  const [error, setError] = useState('')
+  const pickerId = useId()
+
+  function close(restore: boolean) {
+    setSelected(undefined)
+    if (restore) selected?.anchor.focus({ preventScroll: true })
+  }
+
   return (
     <section className="settings-section" aria-labelledby="settings-reactions">
       <h3 id="settings-reactions">빠른 반응 5개</h3>
-      <div className="quick-settings">
-        {choices.map((choice, index) => (
-          <select
-            key={index}
-            aria-label={'빠른 반응 ' + (index + 1)}
-            value={choice}
-            onChange={(event) =>
-              setChoices(
-                choices.map((id, i) => (i === index ? event.target.value : id)),
-              )
-            }
-          >
-            {catalog.map((item) => (
-              <option
-                value={item.id}
-                key={item.id}
-                disabled={choices.includes(item.id) && item.id !== choice}
-              >
-                {item.emoji} {item.label}
-              </option>
-            ))}
-          </select>
-        ))}
+      <div className="quick-settings" role="group" aria-label="빠른 반응 슬롯">
+        {choices.map((choice, index) => <button type="button" className="quick-slot" key={index}
+          title={reactionLabel(choice)} aria-label={'빠른 반응 ' + (index + 1) + ' · ' + reactionLabel(choice)}
+          aria-haspopup="dialog" aria-expanded={selected?.index === index}
+          aria-controls={selected?.index === index ? pickerId : undefined}
+          onClick={(event) => {
+            if (selected?.index === index) close(true)
+            else setSelected({ index, anchor: event.currentTarget })
+          }}><ReactionGlyph id={choice} /></button>)}
       </div>
-      <button
-        className="primary"
-        disabled={choices.every((id, index) => id === saved[index])}
-        onClick={() => save(choices)}
-      >
-        빠른 반응 저장
-      </button>
+      <button className="primary" type="button" disabled={choices.every((id, index) => id === saved[index])}
+        onClick={() => { setError(save(choices) ? '' : '빠른 반응을 저장하지 못했습니다.') }}>빠른 반응 저장</button>
+      {error && <small role="alert" className="error">{error}</small>}
+      {selected && <PickerPopover key={selected.index} anchor={selected.anchor} id={pickerId}
+        label={'빠른 반응 ' + (selected.index + 1) + ' 선택'} close={close}>
+        <EmojiPalette active={new Set([choices[selected.index]])}
+          blocked={new Set(choices.filter((_, index) => index !== selected.index))}
+          choose={(item) => {
+            if (item.kind !== 'emoji' || choices.some((id, index) => index !== selected.index && id === item.id)) return
+            setChoices(choices.map((id, index) => index === selected.index ? item.id : id))
+            setError('')
+            close(true)
+          }} />
+      </PickerPopover>}
     </section>
   )
 }

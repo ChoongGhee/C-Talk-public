@@ -630,17 +630,18 @@ export const useChat = create<Store>((set, get) => ({
       if (attempt.kind === 'room.create' && receipt?.outcome === 'committed' && receipt.roomId) {
         const target = receipt.roomId
         // The room inventory can arrive just after the room-creation ACK.
-        if (!get().rooms.some(({ id }) => id === target)) {
+        const targetReady = () => get().online && get().rooms.some(({ id }) => id === target)
+        if (!targetReady()) {
           await new Promise<void>((resolve) => {
             const finish = () => { clearTimeout(timer); unsubscribe(); resolve() }
-            const unsubscribe = useChat.subscribe(({ rooms, user }) => {
-              if (user?.id !== account || rooms.some(({ id }) => id === target)) finish()
+            const unsubscribe = useChat.subscribe(() => {
+              if (!current() || targetReady()) finish()
             })
             const timer = window.setTimeout(finish, 2500)
           })
         }
         if (!current()) return
-        if (!get().rooms.some(({ id }) => id === target)) throw new Error('대화방 동기화 후 다시 시도해 주세요.')
+        if (!targetReady()) throw new Error('대화방 동기화 후 다시 시도해 주세요.')
         attempt = createMessage(target)
         update({ name: chosen, attempt, sending: true })
         receipt = await nativeChat.track(attempt, false)

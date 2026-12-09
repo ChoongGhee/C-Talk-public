@@ -1821,7 +1821,7 @@ mark.search-match {
   background: var(--track);
   border-radius: var(--control-radius);
 }
-.palette-search input {
+.content-picker .palette-search input {
   flex: 1;
   width: 100%;
   min-width: 0;
@@ -1832,7 +1832,7 @@ mark.search-match {
   font-size: 13px;
 }
 .palette-search:focus-within { outline: 1px solid var(--accent); }
-.palette-search input:focus-visible { outline: none; }
+.content-picker .palette-search input:focus-visible { outline: none; }
 .content-picker .emoji-categories { flex-wrap: wrap; }
 .palette-results {
   min-height: 0;
@@ -2586,6 +2586,39 @@ mark.search-match {
   font-size: 16px;
   font-weight: 650;
 }
+.settings-layout {
+  display: grid;
+  grid-template-columns: clamp(126px, 24%, 176px) minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+.settings-categories {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 7px;
+  overflow: auto;
+  border-inline-end: 1px solid var(--line);
+  background: var(--side);
+}
+.settings-categories button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 5px 7px;
+  border-radius: var(--control-radius);
+  text-align: start;
+  font-size: 12px;
+  word-break: keep-all;
+}
+.settings-categories svg { flex: none; }
+.settings-categories button:hover { background: var(--track); }
+.settings-categories button[aria-current] {
+  color: var(--accent);
+  background: var(--track);
+  font-weight: 650;
+}
 .settings-scroll {
   min-height: 0;
   flex: 1;
@@ -2635,9 +2668,23 @@ mark.search-match {
   gap: var(--control-gap);
   min-width: 0;
 }
-.quick-settings select {
-  max-width: 100%;
-  font-size: 12px;
+.quick-settings {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  width: min(100%, 232px);
+}
+.quick-settings .quick-slot {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 40px;
+  border: 1px solid var(--line2);
+  border-radius: var(--control-radius);
+  font-size: 20px;
+}
+.quick-settings .quick-slot:is(:hover, [aria-expanded='true']) {
+  background: var(--track);
+  border-color: var(--accent);
 }
 .admin { flex: 1; min-width: 0; overflow: auto; padding: 22px 26px; }
 .admin h1 { margin: 0 0 16px; font-size: 18px; }

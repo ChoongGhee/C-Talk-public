@@ -24,7 +24,10 @@ export function desktopSettings(roomId?: string, change?: SettingsChange) {
   return invoke<DesktopPreferences>('desktop_settings', { roomId, ...change })
 }
 
-export function DesktopSettings({ roomId }: { roomId?: string }) {
+export function DesktopSettings({ roomId, category }: {
+  roomId?: string
+  category?: 'general' | 'notifications'
+}) {
   const [settings, setSettings] = useState<DesktopPreferences | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -59,29 +62,33 @@ export function DesktopSettings({ roomId }: { roomId?: string }) {
   }
 
   return <>
-    <section className="settings-section desktop-settings" aria-labelledby="settings-startup">
-      <h3 id="settings-startup">시작 및 시스템 트레이</h3>
-      <StartupSetting />
-      {!settings && !error && <p className="muted" role="status">환경설정을 불러오는 중…</p>}
-      {toggle('showTray', '시스템 트레이 아이콘 표시')}
-      {toggle('closeToTray', '창을 닫아도 시스템 트레이에서 실행', !settings?.options.showTray || !settings?.trayAvailable)}
-      {settings?.options.showTray && !settings.trayAvailable &&
-        <p role="status">트레이 아이콘을 등록할 수 없습니다. 창을 닫으면 앱이 종료됩니다.</p>}
-    </section>
-    {settings && <section className="settings-section desktop-settings" aria-labelledby="settings-notifications">
-      <h3 id="settings-notifications">알림</h3>
-      {toggle('desktopNotifications', '데스크톱 알림 표시')}
-      {toggle('notificationSound', '알림 소리 사용', !settings.options.desktopNotifications)}
-      {toggle('reactionNotifications', '내 메시지의 리액션 알림', !settings.options.desktopNotifications)}
-      {toggle('unreadBadge', '트레이에 미확인 메시지 표시', !settings.options.showTray)}
-      {settings.roomNotifications !== null && <label>
-        <input type="checkbox" checked={settings.roomNotifications} disabled={busy}
-          onChange={(event) => void save({ roomNotifications: event.target.checked })} />
-        현재 대화방 알림 허용
-      </label>}
-    </section>}
-    <DownloadFolderSettings />
-    {error && <p className="error settings-error" role="alert">{error}</p>}
+    <div hidden={category !== 'general'}>
+      <section className="settings-section desktop-settings" aria-labelledby="settings-startup">
+        <h3 id="settings-startup">시작 및 시스템 트레이</h3>
+        <StartupSetting />
+        {toggle('showTray', '시스템 트레이 아이콘 표시')}
+        {toggle('closeToTray', '창을 닫아도 시스템 트레이에서 실행', !settings?.options.showTray || !settings?.trayAvailable)}
+        {settings?.options.showTray && !settings.trayAvailable &&
+          <p role="status">트레이 아이콘을 등록할 수 없습니다. 창을 닫으면 앱이 종료됩니다.</p>}
+      </section>
+      <DownloadFolderSettings />
+    </div>
+    <div hidden={category !== 'notifications'}>
+      {settings && <section className="settings-section desktop-settings" aria-labelledby="settings-notifications">
+        <h3 id="settings-notifications">알림</h3>
+        {toggle('desktopNotifications', '데스크톱 알림 표시')}
+        {toggle('notificationSound', '알림 소리 사용', !settings.options.desktopNotifications)}
+        {toggle('reactionNotifications', '내 메시지의 리액션 알림', !settings.options.desktopNotifications)}
+        {toggle('unreadBadge', '트레이에 미확인 메시지 표시', !settings.options.showTray)}
+        {settings.roomNotifications !== null && <label>
+          <input type="checkbox" checked={settings.roomNotifications} disabled={busy}
+            onChange={(event) => void save({ roomNotifications: event.target.checked })} />
+          현재 대화방 알림 허용
+        </label>}
+      </section>}
+    </div>
+    {category && !settings && !error && <p className="muted settings-error" role="status">환경설정을 불러오는 중…</p>}
+    {category && error && <p className="error settings-error" role="alert">{error}</p>}
   </>
 }
 
