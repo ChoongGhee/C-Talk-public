@@ -1192,6 +1192,7 @@ fn main() {
                 });
             }
             app.manage(attachments::Uploads::default());
+            app.manage(attachments::chooser::Selections::default());
             app.manage(Desktop {
                 session,
                 network,
@@ -1262,6 +1263,9 @@ fn main() {
             attachments::register_emoji,
             attachments::emoji_image,
             attachments::clipboard_gif,
+            attachments::chooser::choose_attachment_files,
+            attachments::chooser::selected_attachment_preview,
+            attachments::chooser::release_attachment_selections,
             attachments::upload_attachment,
             attachments::attachment_chunk,
             attachments::cancel_attachment_upload,

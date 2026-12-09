@@ -12,13 +12,14 @@ use tauri::{
     ipc::{Channel, InvokeBody, Request, Response},
     State, WebviewWindow,
 };
-use tokio::sync::mpsc;
+use tokio::{io::AsyncReadExt, sync::mpsc};
 use uuid::Uuid;
 
 const CHUNK_SIZE: usize = 256 * 1024;
 const MAX_FILE: u64 = 1024 * 1024 * 1024 - 1;
 const MAX_PREVIEW: i64 = 12 * 1024 * 1024;
 
+pub(super) mod chooser;
 pub(super) mod downloads;
 pub(super) mod media;
 
@@ -44,6 +45,7 @@ pub(super) struct UploadInput {
     attachment_id: Uuid,
     name: String,
     size: u64,
+    selection_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -252,6 +254,7 @@ pub(super) async fn upload_attachment(
     window: WebviewWindow,
     state: State<'_, Desktop>,
     uploads: State<'_, Uploads>,
+    selections: State<'_, chooser::Selections>,
     input: UploadInput,
     progress: Channel<u64>,
 ) -> CommandResult<AttachmentView> {
@@ -260,6 +263,16 @@ pub(super) async fn upload_attachment(
         return Err(invalid());
     }
     let manager = state.manager()?;
+    let native_file = if let Some(id) = input.selection_id {
+        let session = manager.snapshot().session_id.ok_or_else(invalid)?;
+        let file = selections.open(session, id, &input.name, input.size).await?;
+        if manager.snapshot().session_id != Some(session) {
+            return Err(invalid());
+        }
+        Some(file)
+    } else {
+        None
+    };
     let (sender, receiver) = mpsc::channel(1);
     {
         let mut active = uploads.0.lock().unwrap();
@@ -282,24 +295,37 @@ pub(super) async fn upload_attachment(
     };
     progress.send(0).map_err(|_| invalid())?;
     let size = input.size;
-    let source = futures_util::stream::try_unfold((receiver, 0), move |(mut reader, sent)| {
-        let progress = progress.clone();
-        async move {
-            if sent == size {
-                return Ok(None);
+    let source = futures_util::stream::try_unfold(
+        (receiver, native_file, 0),
+        move |(mut reader, mut file, sent)| {
+            let progress = progress.clone();
+            async move {
+                if sent == size {
+                    return Ok(None);
+                }
+                let chunk = if let Some(file) = &mut file {
+                    let mut buffer = vec![0; (size - sent).min(CHUNK_SIZE as u64) as usize];
+                    tokio::select! {
+                        biased;
+                        _ = reader.recv() => return Err(io::ErrorKind::Interrupted.into()),
+                        read = file.read_exact(&mut buffer) => { read?; }
+                    }
+                    buffer
+                } else {
+                    tokio::time::timeout(Duration::from_secs(30), reader.recv())
+                        .await
+                        .map_err(|_| io::ErrorKind::TimedOut)?
+                        .ok_or(io::ErrorKind::UnexpectedEof)?
+                };
+                let end = sent + chunk.len() as u64;
+                if end > size {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                let _ = progress.send(end);
+                Ok(Some((chunk, (reader, file, end))))
             }
-            let chunk = tokio::time::timeout(Duration::from_secs(30), reader.recv())
-                .await
-                .map_err(|_| io::ErrorKind::TimedOut)?
-                .ok_or(io::ErrorKind::UnexpectedEof)?;
-            let end = sent + chunk.len() as u64;
-            if end > size {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            let _ = progress.send(end);
-            Ok(Some((chunk, (reader, end))))
-        }
-    });
+        },
+    );
     let file = AttachmentView {
         attachment_id: input.attachment_id,
         name: input.name,

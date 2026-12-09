@@ -4,21 +4,25 @@ import { ContextMenu, MenuItem, useContextMenu } from '../ContextMenu'
 import { IconButton } from '../ui'
 import { errorMessage, type Message } from './bridge'
 import {
-  downloadWithProgress, fileSize, hasDownloadedAttachment, isGif, isPreviewImage, loadAttachmentPreview,
+  attachmentDraftPreview, downloadWithProgress, fileSize, hasDownloadedAttachment, isGif, isPreviewImage, loadAttachmentPreview,
   maxPreviewSize, openDownloadedAttachment, playableVideoType, useAttachmentDownloads,
-  type DraftAttachment, type MessageAttachment,
+  type AttachmentSource, type DraftAttachment, type MessageAttachment,
 } from './attachmentTransfer'
 import { useChat } from './store'
 import { useAttachmentViewer } from './AttachmentViewer'
 
-function DraftPreview({ file, name }: { file: File; name: string }) {
+function DraftPreview({ file, name }: { file: AttachmentSource; name: string }) {
   const [preview, setPreview] = useState('')
   useEffect(() => {
     if ((!isPreviewImage(file.type) && !isGif(file)) || file.size > maxPreviewSize) return
-    const url = URL.createObjectURL(isGif(file) && file.type !== 'image/gif'
-      ? file.slice(0, file.size, 'image/gif') : file)
-    setPreview(url)
-    return () => URL.revokeObjectURL(url)
+    let current = true
+    let url: string | undefined
+    void attachmentDraftPreview(file).then((blob) => {
+      if (!current) return
+      url = URL.createObjectURL(blob)
+      setPreview(url)
+    }).catch(() => {})
+    return () => { current = false; if (url) URL.revokeObjectURL(url) }
   }, [file])
   return preview ? <img src={preview} alt={name} /> : <FileText aria-hidden="true" size={20} />
 }

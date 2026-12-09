@@ -18,7 +18,9 @@ import { PickerPopover } from './PickerPopover'
 import { useCustomEmoji, type CustomContentKind } from './customEmoji'
 import { noMentions, useChat } from './store'
 import { AttachmentDraftList } from './Attachments'
-import { clipboardImages, isGif, nativeClipboardGif } from './attachmentTransfer'
+import {
+  attachmentLimit, chooseAttachmentFiles, clipboardImages, isGif, nativeClipboardGif, releaseSelectedAttachments,
+} from './attachmentTransfer'
 
 type TextSelection = { start: number; end: number; direction: 'forward' | 'backward' | 'none' }
 type PickerSelection = TextSelection & { mode: CustomContentKind; roomId: string }
@@ -46,6 +48,7 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
   const native = useChat((state) => state.native)
   const hasAttachments = Boolean(attachments?.files.length)
   const picking = useRef<HTMLInputElement>(null)
+  const [choosing, setChoosing] = useState(false)
   const canSend = useChat((state) => room ? !state.native || (state.online && !room.archived)
     : !roomId && state.online && peer?.phase === 'new')
   const text = useChat((state) => roomId ? state.drafts[roomId] ?? '' : direct?.text ?? '')
@@ -246,6 +249,36 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
     if (canAttach) useChat.getState().addAttachments(attachmentKey, files, fromClipboard)
   }
 
+  async function chooseFiles() {
+    if (!canAttach || choosing) return
+    trace('attachment_picker')
+    if (!/Windows/.test(navigator.userAgent)) {
+      picking.current?.click()
+      return
+    }
+    const limit = attachmentLimit - (attachments?.files.length ?? 0)
+    if (!limit) {
+      setError('메시지에 파일을 최대 10개 첨부할 수 있습니다.')
+      return
+    }
+    const before = useChat.getState()
+    setChoosing(true)
+    setError('')
+    try {
+      const files = await chooseAttachmentFiles(limit)
+      const after = useChat.getState()
+      if (after.user?.id !== before.user?.id || after.generation !== before.generation) {
+        releaseSelectedAttachments(files)
+      } else {
+        after.addAttachments(attachmentKey, files)
+      }
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      setChoosing(false)
+    }
+  }
+
   return (
     <div className="compose-wrap">
       {direct?.sending && <p className="empty peer-send-status" role="status">첫 메시지를 보내는 중입니다.</p>}
@@ -440,8 +473,8 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
                 attach(Array.from(event.currentTarget.files ?? []))
                 event.currentTarget.value = ''
               }} />
-              <button type="button" className="icon" aria-label="파일 첨부" title="파일 첨부" disabled={!canAttach}
-                onClick={() => { trace('attachment_picker'); picking.current?.click() }}><Paperclip /></button>
+              <button type="button" className="icon" aria-label="파일 첨부" title="파일 첨부" disabled={!canAttach || choosing}
+                aria-busy={choosing} onClick={() => void chooseFiles()}><Paperclip /></button>
             </>}
             {room && (
               <>

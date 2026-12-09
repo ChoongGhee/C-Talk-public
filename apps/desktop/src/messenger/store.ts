@@ -12,7 +12,7 @@ import {
 } from './bridge'
 import { nativeChat, trackedCommand, type TrackedCommand } from './nativeChat'
 import type { DirectoryMember } from './MemberDirectory'
-import { attachmentLimit, discardAttachment, isGif, maxAttachmentSize, uploadAttachment, type DraftAttachment } from './attachmentTransfer'
+import { attachmentLimit, discardAttachment, isGif, maxAttachmentSize, releaseSelectedAttachments, uploadAttachment, type AttachmentSource, type DraftAttachment } from './attachmentTransfer'
 
 const priority = { pending: 0, unknown: 1, failed: 2, sent: 3 }
 function merge(current: Message[], incoming: Message[]) {
@@ -80,7 +80,7 @@ type Store = {
   selectPeer: (member: DirectoryMember, cachedRoomId?: string) => Promise<void>
   draftDirect: (peerId: string, text: string) => void
   sendDirect: (peerId: string) => Promise<void>
-  addAttachments: (key: string, files: File[], fromClipboard?: boolean) => void
+  addAttachments: (key: string, files: AttachmentSource[], fromClipboard?: boolean) => void
   removeAttachment: (key: string, id: string) => void
   sendAttachments: (key: string, roomId: string, text: string) => Promise<void>
   sendGif: (key: string, roomId: string, name?: string) => Promise<void>
@@ -506,11 +506,15 @@ export const useChat = create<Store>((set, get) => ({
     }
   },
   addAttachments(key, incoming, fromClipboard) {
-    if (!get().native || !key || !incoming.length) return
+    if (!incoming.length) return
     const previous = get().attachmentDrafts[key] ?? { files: [] }
-    if (previous.sending || previous.attempt) return
+    if (!get().native || !key || previous.sending || previous.attempt) {
+      releaseSelectedAttachments(incoming)
+      return
+    }
     let error = ''
     const files = [...previous.files]
+    const added = new Set<AttachmentSource>()
     for (const file of incoming) {
       const gif = isGif(file)
       const name = file.name.trim() || (gif ? 'clipboard.gif' : 'clipboard.png')
@@ -520,12 +524,16 @@ export const useChat = create<Store>((set, get) => ({
       }
       if (files.length >= attachmentLimit) { error = '메시지에 파일을 최대 10개 첨부할 수 있습니다.'; break }
       files.push({ id: crypto.randomUUID(), file, name, progress: 0, pastedGif: fromClipboard && gif })
+      added.add(file)
     }
     setAttachments(key, { ...previous, files, error })
+    releaseSelectedAttachments(incoming.filter((file) => !added.has(file)))
   },
   removeAttachment(key, id) {
     const draft = get().attachmentDrafts[key]
     if (!draft || draft.sending || draft.attempt) return
+    const removed = draft.files.find((file) => file.id === id)
+    if (removed) releaseSelectedAttachments([removed.file])
     const files = draft.files.filter((file) => file.id !== id)
     setAttachments(key, files.length ? { ...draft, files, error: undefined } : undefined)
     if (draft.roomId) void discardAttachment(draft.roomId, id).catch(() => {})
@@ -588,6 +596,7 @@ export const useChat = create<Store>((set, get) => ({
       }
 
       setAttachments(key, undefined)
+      releaseSelectedAttachments(draft.files.map(({ file }) => file))
       const selected = get()
       if (roomId && selected.drafts[roomId] === text) selected.draft(roomId, '')
       if (reply && selected.replies[roomId] === reply) selected.reply(roomId)

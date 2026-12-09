@@ -7,7 +7,9 @@ export const maxPreviewSize = 12 * 1024 ** 2
 const chunkSize = 256 * 1024
 
 export type MessageAttachment = { attachmentId: string; name: string; mediaType: string; sizeBytes: string }
-export type DraftAttachment = { id: string; file: File; name: string; progress: number; pastedGif?: boolean; uploaded?: MessageAttachment }
+type NativeAttachment = { selectionId: string; name: string; size: number; type: string }
+export type AttachmentSource = File | NativeAttachment
+export type DraftAttachment = { id: string; file: AttachmentSource; name: string; progress: number; pastedGif?: boolean; uploaded?: MessageAttachment }
 export type PostedAttachment = { roomId: string; messageId: string; attachmentId: string }
 
 export const isPreviewImage = (mediaType: string) => ['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(mediaType)
@@ -31,8 +33,25 @@ export function playableVideoType(file: MessageAttachment) {
 export function isVisualAttachment(file: MessageAttachment) {
   return (isPreviewImage(file.mediaType) && Number(file.sizeBytes) <= maxPreviewSize) || Boolean(playableVideoType(file))
 }
-export const isGif = (file: File) => file.type === 'image/gif'
+export const isGif = (file: AttachmentSource) => file.type === 'image/gif'
   || ((!file.type || file.type === 'application/octet-stream') && /\.gif$/i.test(file.name))
+
+export const chooseAttachmentFiles = (limit: number) =>
+  invoke<NativeAttachment[]>('choose_attachment_files', { limit })
+
+export function releaseSelectedAttachments(files: readonly AttachmentSource[]) {
+  const selectionIds = files.flatMap((file) => 'selectionId' in file ? [file.selectionId] : [])
+  if (selectionIds.length) void invoke('release_attachment_selections', { selectionIds }).catch(() => {})
+}
+
+export async function attachmentDraftPreview(file: AttachmentSource): Promise<Blob> {
+  const type = isGif(file) ? 'image/gif' : file.type
+  if ('selectionId' in file) {
+    const bytes = await invoke<ArrayBuffer>('selected_attachment_preview', { selectionId: file.selectionId })
+    return new Blob([bytes], { type })
+  }
+  return type === file.type ? file : file.slice(0, file.size, type)
+}
 
 export async function nativeClipboardGif() {
   const bytes = await invoke<ArrayBuffer>('clipboard_gif').catch(() => null)
@@ -64,22 +83,33 @@ export async function uploadAttachment(roomId: string, item: DraftAttachment, re
   isCurrent: () => boolean): Promise<MessageAttachment> {
   const transferId = crypto.randomUUID()
   const progress = new Channel<number>()
+  const file = item.file
+  const selectionId = 'selectionId' in file ? file.selectionId : undefined
+  let cancelled = false
   const ready = new Promise<null>((resolve) => {
-    progress.onmessage = (bytes) => { resolve(null); report(bytes) }
+    progress.onmessage = (bytes) => {
+      resolve(null)
+      if (isCurrent()) report(bytes)
+      else if (selectionId && !cancelled) {
+        cancelled = true
+        void invoke('cancel_attachment_upload', { transferId }).catch(() => {})
+      }
+    }
   })
   const completed = invoke<MessageAttachment>('upload_attachment', {
-    input: { transferId, roomId, attachmentId: item.id, name: item.name, size: item.file.size }, progress,
+    input: { transferId, roomId, attachmentId: item.id, name: item.name, size: file.size, selectionId }, progress,
   }).then((saved) => ({ saved }), (error: unknown) => ({ error }))
   const result = (value: Awaited<typeof completed>) => {
     if ('error' in value) throw value.error
     return value.saved
   }
   try {
+    if ('selectionId' in file) return result(await completed)
     const initial = await Promise.race([ready, completed])
     if (initial) return result(initial)
-    for (let start = 0; start < item.file.size; start += chunkSize) {
+    for (let start = 0; start < file.size; start += chunkSize) {
       if (!isCurrent()) throw { message: '첨부 전송이 중단되었습니다.' }
-      const bytes = await item.file.slice(start, start + chunkSize).arrayBuffer()
+      const bytes = await file.slice(start, start + chunkSize).arrayBuffer()
       await invoke<void>('attachment_chunk', bytes, { headers: { 'x-ctalk-transfer-id': transferId } })
     }
     return result(await completed)
