@@ -7,8 +7,10 @@ export const customEmojiName = /^[a-z0-9][a-z0-9_-]{1,23}$/
 export const customEmojiToken = (name: string) => ':ctalk/' + name + ':'
 export const customEmojiReaction = 'custom:'
 export const customEmojiLimit = 256 * 1024
+export const customGifLimit = 4 * 1024 * 1024
 
 const Catalog = createContext<{
+  accountId?: string
   catalog: ReadonlyMap<string, CustomEmoji>
   gifCatalog: ReadonlyMap<string, CustomEmoji>
   gifsAvailable: boolean
@@ -22,7 +24,7 @@ const Catalog = createContext<{
 
 export const useCustomEmoji = () => useContext(Catalog)
 
-export function CustomEmojiProvider({ online, enabled, children }: { online: boolean; enabled: boolean; children: ReactNode }) {
+export function CustomEmojiProvider({ accountId, online, enabled, children }: { accountId?: string; online: boolean; enabled: boolean; children: ReactNode }) {
   const [catalog, setCatalog] = useState(() => new Map<string, CustomEmoji>())
   const [gifCatalog, setGifCatalog] = useState(() => new Map<string, CustomEmoji>())
   const [gifsAvailable, setGifsAvailable] = useState(false)
@@ -100,8 +102,8 @@ export function CustomEmojiProvider({ online, enabled, children }: { online: boo
   }, [])
   const add = useCallback((item: CustomEmoji, kind: CustomContentKind = 'emoji') =>
     (kind === 'gif' ? setGifCatalog : setCatalog)((current) => new Map(current).set(item.name, item)), [])
-  const value = useMemo(() => ({ catalog, gifCatalog, gifsAvailable, available, online, refresh, image, cachedImage, add }),
-    [catalog, gifCatalog, gifsAvailable, available, online, refresh, image, cachedImage, add])
+  const value = useMemo(() => ({ accountId, catalog, gifCatalog, gifsAvailable, available, online, refresh, image, cachedImage, add }),
+    [accountId, catalog, gifCatalog, gifsAvailable, available, online, refresh, image, cachedImage, add])
 
   return <Catalog.Provider value={value}>{children}</Catalog.Provider>
 }
@@ -110,29 +112,38 @@ export function CustomEmojiGlyph({ name, fallback = customEmojiToken(name) }: { 
   const context = useCustomEmoji()
   const item = context?.catalog.get(name)
   const refresh = context?.refresh
+  useEffect(() => { if (!item) refresh?.() }, [item, name, refresh])
+  return item ? <CatalogImage key={name} item={item} kind="emoji" /> : fallback
+}
+
+export function CatalogImage({ item, kind }: { item: CustomEmoji; kind: CustomContentKind }) {
+  const context = useCustomEmoji()
   const image = context?.image
   const online = context?.online
   const node = useRef<HTMLSpanElement>(null)
+  const [visible, setVisible] = useState(kind === 'emoji')
   const [loaded, setLoaded] = useState('')
-  const src = context?.cachedImage(name) ?? loaded
+  const src = context?.cachedImage(item.name, kind) ?? loaded
   const [failed, setFailed] = useState(false)
+  const refreshAfterReconnect = context?.online
 
-  useEffect(() => { if (!item) refresh?.() }, [item, name, refresh])
+  useEffect(() => { setFailed(false) }, [refreshAfterReconnect])
   useEffect(() => {
-    if (src || !online || !item || !image || !node.current) return
+    if (!node.current || !image || (kind === 'emoji' && (src || !online))) return
     let active = true
     const observer = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting) return
-      observer.disconnect()
-      void image(item).then((url) => { if (active) setLoaded(url) }, () => {})
+      if (kind === 'gif') setVisible(entry.isIntersecting)
+      if (!entry.isIntersecting || !online || src) return
+      if (kind === 'emoji') observer.disconnect()
+      void image(item, kind).then((url) => { if (active) setLoaded(url) }, () => {})
     })
     observer.observe(node.current)
     return () => { active = false; observer.disconnect() }
-  }, [item, image, online, src])
+  }, [item, image, kind, online, src])
 
-  if (!item) return fallback
-  return <span className="custom-emoji-glyph" title={name} ref={node}>
-    {src && !failed ? <img src={src} alt={customEmojiToken(name)} draggable={false}
-      onError={() => setFailed(true)} /> : <span aria-label={name}>◇</span>}
+  return <span className={kind === 'emoji' ? 'custom-emoji-glyph' : 'catalog-gif-preview'}
+    title={item.name} ref={node}>
+    {visible && src && !failed ? <img src={src} alt={kind === 'emoji' ? customEmojiToken(item.name) : item.name}
+      draggable={false} onError={() => setFailed(true)} /> : <span aria-hidden="true">◇</span>}
   </span>
 }

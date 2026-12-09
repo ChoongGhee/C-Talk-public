@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { invoke } from '@tauri-apps/api/core'
+import { Plus, Search, Star } from 'lucide-react'
 import { create } from 'zustand'
 import catalog from '../../../../crates/messenger-core/reactions.json'
 import { Modal } from '../ui'
 import {
-  CustomEmojiGlyph, customEmojiLimit, customEmojiName, customEmojiReaction, customEmojiToken,
-  useCustomEmoji, type CustomEmoji,
+  CatalogImage, CustomEmojiGlyph, customEmojiLimit, customEmojiName, customEmojiReaction,
+  customEmojiToken, customGifLimit, useCustomEmoji, type CustomContentKind, type CustomEmoji,
 } from './customEmoji'
 
 const defaults = ['thumbs_up', 'heart', 'tada', 'eyes', 'raised_hands']
@@ -88,112 +89,162 @@ export function QuickReactionsSettings() {
   )
 }
 
-export function EmojiPalette({ active, choose }: {
+type PaletteItem =
+  | { kind: 'emoji'; id: string; emoji: string }
+  | { kind: 'gif'; id: string; name: string }
+type Category = { id: string; label: string }
+
+const allCategory = { id: 'all', label: '전체' }
+const favoriteCategory = { id: 'favorite', label: '즐겨찾기' }
+const customCategory = { id: 'custom', label: '커스텀' }
+
+function savedFavorites(key: string | undefined): string[] {
+  if (!key) return []
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(key) ?? '[]')
+    return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+export function EmojiPalette({ mode = 'emoji', active, blocked, choose }: {
+  mode?: CustomContentKind
   active?: ReadonlySet<string>
-  choose: (item: Pick<(typeof catalog)[number], 'id' | 'emoji'>) => void
+  blocked?: ReadonlySet<string>
+  choose: (item: PaletteItem) => void
 }) {
   const custom = useCustomEmoji()
   const refresh = custom?.refresh
+  const gif = mode === 'gif'
+  const label = gif ? 'GIF' : '이모지'
+  const key = custom?.accountId ? 'ctalk.content-favorites.' + custom.accountId + '.' + mode : undefined
+  const [favorites, setFavorites] = useState(() => savedFavorites(key))
   const [query, setQuery] = useState('')
-  const [category, setCategory] = useState('')
+  const [category, setCategory] = useState(gif ? customCategory.id : allCategory.id)
   const [registering, setRegistering] = useState(false)
+
   useEffect(() => { refresh?.() }, [refresh])
+
+  function toggleFavorite(id: string) {
+    if (!key) return
+    const next = favorites.includes(id) ? favorites.filter((favorite) => favorite !== id) : [...favorites, id]
+    setFavorites(next)
+    try { localStorage.setItem(key, JSON.stringify(next)) } catch { /* Keep changes in the current picker. */ }
+  }
+
+  const available = gif ? custom?.gifsAvailable : custom?.available
+  const groups: Category[] = gif
+    ? [customCategory, favoriteCategory]
+    : [allCategory, favoriteCategory, ...(available ? [customCategory] : []),
+      ...categories.map((name) => ({ id: 'builtin:' + name, label: name }))]
   const text = query.trim().toLowerCase()
-  const matches = catalog.filter(
-    (item) =>
-      (!category || item.category === category) &&
-      [item.label, item.id, item.emoji, item.keywords].some((value) =>
-        value.toLowerCase().includes(text),
-      ),
+  const inFavorites = (id: string) => category !== favoriteCategory.id || favorites.includes(id)
+  const builtin = gif || category === customCategory.id ? [] : catalog.filter((item) =>
+    (!category.startsWith('builtin:') || category === 'builtin:' + item.category)
+    && inFavorites(item.id) && [item.label, item.id, item.emoji, item.keywords].some((value) => value.toLowerCase().includes(text)),
   )
-  const customMatches = !category || category === '커스텀'
-    ? Array.from(custom?.catalog.values() ?? []).filter(({ name }) => name.includes(text)) : []
-  return (
-    <>
-      <input
-        autoFocus
-        aria-label="이모지 검색"
-        placeholder="이모지 검색"
-        value={query}
-        onChange={(event) => setQuery(event.target.value)}
-      />
-      <div className="emoji-categories" role="group" aria-label="이모지 카테고리">
-        {['', ...categories, ...(custom?.available ? ['커스텀'] : [])].map((value) => (
-          <button
-            type="button"
-            key={value}
-            aria-pressed={category === value}
-            onClick={() => { setCategory(value); if (value === '커스텀') refresh?.() }}
-          >
-            {value || '전체'}
-          </button>
-        ))}
-      </div>
-      {category === '커스텀' && custom?.online && (registering
-        ? <RegisterEmoji done={(item) => { custom.add(item); setQuery(''); setRegistering(false) }}
+  const entries = category.startsWith('builtin:') ? [] : Array.from((gif ? custom?.gifCatalog : custom?.catalog)?.values() ?? [])
+    .filter(({ name }) => name.includes(text) && inFavorites(gif ? name : customEmojiReaction + name))
+
+  function cell(item: PaletteItem, title: string, preview: ReactNode) {
+    const favorite = favorites.includes(item.id)
+    return <div className="palette-cell" key={item.id}>
+      <button className="palette-choice" type="button" aria-label={title} title={title} aria-pressed={active?.has(item.id)}
+        disabled={blocked?.has(item.id)} onClick={() => choose(item)}>
+        {preview}{gif && <span className="palette-gif-name">{title}</span>}
+      </button>
+      {key && <button className="palette-favorite" type="button" title={favorite ? '즐겨찾기 해제' : '즐겨찾기 추가'}
+        aria-label={title + (favorite ? ' 즐겨찾기 해제' : ' 즐겨찾기 추가')} aria-pressed={favorite}
+        onClick={() => toggleFavorite(item.id)}><Star size={12} /></button>}
+    </div>
+  }
+
+  return <>
+    <div className="palette-search">
+      <Search size={15} aria-hidden="true" />
+      <input aria-label={label + ' 검색'} placeholder={label + ' 검색'}
+        value={query} onChange={(event) => setQuery(event.target.value)} />
+    </div>
+    <div className="emoji-categories" role="group" aria-label={label + ' 카테고리'}>
+      {groups.map(({ id, label: name }) => <button type="button" key={id} aria-pressed={category === id}
+        onClick={() => { setCategory(id); setRegistering(false); if (id === customCategory.id) refresh?.() }}>
+        {gif && id === customCategory.id ? '커스텀 GIF' : name}
+      </button>)}
+    </div>
+    <div className="palette-results">
+      {category === customCategory.id && available && custom?.online && (registering
+        ? <RegisterEmoji mode={mode} done={(item) => { custom.add(item, mode); setQuery(''); setRegistering(false) }}
           close={() => setRegistering(false)} />
-        : <button className="custom-emoji-register-button" type="button" onClick={() => setRegistering(true)}>이모지 등록</button>)}
-      {matches.length || customMatches.length ? (
-        <div className="emoji-grid" role="group" aria-label="이모지 목록">
-          {matches.map((item) => (
-            <button
-              type="button"
-              key={item.id}
-              aria-label={item.label}
-              title={item.label}
-              aria-pressed={active?.has(item.id)}
-              onClick={() => choose(item)}
-            >
-              {item.emoji}
-            </button>
-          ))}
-          {customMatches.map(({ name }) => {
-            const id = customEmojiReaction + name
-            return <button type="button" key={id} aria-label={name} title={name} aria-pressed={active?.has(id)}
-              onClick={() => choose({ id, emoji: customEmojiToken(name) })}><CustomEmojiGlyph name={name} /></button>
-          })}
+        : <button className="secondary custom-emoji-register-button" type="button"
+          onClick={() => setRegistering(true)}><Plus size={14} />{label} 등록</button>)}
+      {builtin.length || entries.length
+        ? <div className={gif ? 'gif-grid' : 'emoji-grid'} role="group" aria-label={label + ' 목록'}>
+          {builtin.map((item) => cell({ kind: 'emoji', id: item.id, emoji: item.emoji }, item.label, item.emoji))}
+          {entries.map((item) => cell(gif ? { kind: 'gif', id: item.name, name: item.name }
+            : { kind: 'emoji', id: customEmojiReaction + item.name, emoji: customEmojiToken(item.name) },
+          item.name, gif ? <CatalogImage item={item} kind="gif" /> : <CustomEmojiGlyph name={item.name} />))}
         </div>
-      ) : (
-        <p className="muted">검색 결과가 없습니다.</p>
-      )}
-    </>
-  )
+        : <p className="palette-empty muted">{query ? '검색 결과가 없습니다.'
+          : category === favoriteCategory.id ? '별을 눌러 즐겨찾기에 추가하세요.'
+          : '등록된 ' + label + '가 없습니다.'}</p>}
+    </div>
+  </>
 }
 
-function RegisterEmoji({ done, close }: { done: (item: CustomEmoji) => void; close: () => void }) {
+function RegisterEmoji({ mode, done, close }: {
+  mode: CustomContentKind
+  done: (item: CustomEmoji) => void
+  close: () => void
+}) {
   const [name, setName] = useState('')
   const [file, setFile] = useState<File>()
+  const [preview, setPreview] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const gif = mode === 'gif'
+  const label = gif ? 'GIF' : '이모지'
+  const limit = gif ? customGifLimit : customEmojiLimit
+  const limitLabel = gif ? '4 MiB' : '256 KiB'
+
+  useEffect(() => {
+    if (!file || file.size > limit) { setPreview(''); return }
+    const url = URL.createObjectURL(file)
+    setPreview(url)
+    return () => URL.revokeObjectURL(url)
+  }, [file, limit])
 
   async function register() {
     if (!file || busy || !customEmojiName.test(name)) return
-    if (!file.size || file.size > customEmojiLimit) {
-      setError('이미지는 256 KiB 이하여야 합니다.')
+    if (!file.size || file.size > limit) {
+      setError('이미지는 ' + limitLabel + ' 이하여야 합니다.')
       return
     }
     setBusy(true)
     setError('')
     try {
       const saved = await invoke<CustomEmoji>('register_emoji', await file.arrayBuffer(), {
-        headers: { 'x-ctalk-emoji-name': name },
+        headers: { 'x-ctalk-emoji-name': name, 'x-ctalk-content-kind': mode },
       })
       done(saved)
     } catch (cause) {
       const code = typeof cause === 'object' && cause && 'code' in cause ? cause.code : null
-      setError(code === 'invalid_input' || code === 'invalid_request'
+      setError(code === 'invalid_input' || code === 'invalid_request' || code === 'payload_too_large'
         ? '이미지 형식과 크기, 이름 중복 및 서버 등록 한도를 확인해 주세요.'
-        : '이모지를 등록할 수 없습니다. 서버 연결을 확인해 주세요.')
+        : label + '를 등록할 수 없습니다. 서버 연결을 확인해 주세요.')
     } finally { setBusy(false) }
   }
 
   return <fieldset className="custom-emoji-register" disabled={busy}>
-    <legend>공용 이모지 등록</legend>
-    <input aria-label="이모지 이름" placeholder="이름 (영문 소문자·숫자)" maxLength={24}
+    <legend>공용 {label} 등록</legend>
+    {preview && <img className={'register-preview' + (gif ? ' gif' : '')} src={preview} alt={label + ' 등록 미리보기'}
+      onError={() => setPreview('')} />}
+    <input aria-label={label + ' 이름'} placeholder="이름 (영문 소문자·숫자)" maxLength={24}
       value={name} onChange={(event) => setName(event.target.value.toLowerCase())} />
-    <input type="file" aria-label="이모지 이미지" accept=".png,.gif,.webp,image/png,image/gif,image/webp"
+    <input type="file" aria-label={label + ' 이미지'}
+      accept={gif ? '.gif,image/gif' : '.png,.gif,.webp,image/png,image/gif,image/webp'}
       onChange={(event) => { setFile(event.target.files?.[0]); setError('') }} />
-    <small>PNG, GIF, WebP · 최대 256 KiB</small>
+    <small>{gif ? 'GIF' : 'PNG, GIF, WebP'} · 최대 {limitLabel}</small>
     <div><button type="button" onClick={close}>취소</button>
       <button className="primary" type="button" disabled={!file || !customEmojiName.test(name)}
         onClick={() => void register()}>{busy ? '등록 중…' : '등록'}</button></div>
@@ -208,7 +259,7 @@ export function ReactionPicker({ active, choose, close }: {
 }) {
   return (
     <Modal title="전체 리액션" close={close}>
-      <EmojiPalette active={active} choose={(item) => choose(item.id)} />
+      <EmojiPalette active={active} choose={(item) => { if (item.kind === 'emoji') choose(item.id) }} />
     </Modal>
   )
 }

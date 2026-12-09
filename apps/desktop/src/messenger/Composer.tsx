@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import {
   AtSign,
@@ -14,6 +14,7 @@ import { errorMessage, everyoneMentionId, type Member, type Room } from './bridg
 import type { DirectorySnapshot } from './MemberDirectory'
 import { PollComposer } from './Poll'
 import { EmojiPalette } from './reactions'
+import { PickerPopover } from './PickerPopover'
 import { noMentions, useChat } from './store'
 import { AttachmentDraftList } from './Attachments'
 import { clipboardImages, isGif, nativeClipboardGif } from './attachmentTransfer'
@@ -62,7 +63,7 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
   const clearReply = useChat((state) => state.reply)
   const input = useRef<HTMLTextAreaElement>(null)
   const emojiButton = useRef<HTMLButtonElement>(null)
-  const emojiPopover = useRef<HTMLDivElement>(null)
+  const pickerId = useId()
   const composing = useRef(false)
   const busy = useRef(false)
   const [sending, setSending] = useState(false)
@@ -106,20 +107,6 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
     if (replyTo) input.current?.focus()
   }, [replyTo])
 
-  useEffect(() => {
-    if (!emojiSelection) return
-    function dismissOutside(event: Event) {
-      if (event.target instanceof Node && !emojiPopover.current?.contains(event.target)
-        && !emojiButton.current?.contains(event.target)) setEmojiSelection(null)
-    }
-    document.addEventListener('pointerdown', dismissOutside, true)
-    document.addEventListener('focusin', dismissOutside)
-    return () => {
-      document.removeEventListener('pointerdown', dismissOutside, true)
-      document.removeEventListener('focusin', dismissOutside)
-    }
-  }, [emojiSelection])
-
   function insert(
     value: string,
     start = input.current?.selectionStart ?? text.length,
@@ -130,7 +117,10 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
     const range = member
       ? { userId: member.id, start, end: start + value.length - 1 }
       : undefined
-    flushSync(() => draft(roomId, next, range))
+    flushSync(() => {
+      if (roomId) draft(roomId, next, range)
+      else useChat.getState().draftDirect(peerId, next)
+    })
     const position = start + value.length
     input.current?.focus({ preventScroll: true })
     input.current?.setSelectionRange(position, position)
@@ -180,10 +170,10 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
     setPoll({ commandText: fromCommand || typedCommand === 'poll' || typedCommand === '투표' ? text : undefined })
   }
 
-  function closeEmoji() {
+  function closeEmoji(restore = true) {
     if (!emojiSelection) return
     setEmojiSelection(null)
-    input.current?.focus({ preventScroll: true })
+    if (restore) input.current?.focus({ preventScroll: true })
     input.current?.setSelectionRange(emojiSelection.start, emojiSelection.end, emojiSelection.direction)
   }
 
@@ -259,12 +249,6 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
         if (!event.dataTransfer.files.length) return
         event.preventDefault()
         attach(Array.from(event.dataTransfer.files))
-      }} onKeyDown={(event) => {
-        if (emojiSelection && event.key === 'Escape' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
-          event.preventDefault()
-          event.stopPropagation()
-          closeEmoji()
-        }
       }}>
         {replyTo && (
           <div className="reply-preview">
@@ -471,7 +455,7 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
                   ref={emojiButton}
                   aria-haspopup="dialog"
                   aria-expanded={Boolean(emojiSelection)}
-                  aria-controls={emojiSelection ? 'composer-emoji-picker' : undefined}
+                  aria-controls={emojiSelection ? pickerId : undefined}
                   disabled={sending || Boolean(attachments?.attempt)}
                   onPointerDown={(event) => { if (composing.current) event.preventDefault() }}
                   onClick={() => {
@@ -506,13 +490,14 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
           close={() => closePoll()}
           submitted={() => closePoll(true)}
         />}
-        {emojiSelection && <div className="composer-emoji" id="composer-emoji-picker"
-          ref={emojiPopover} role="dialog" aria-label="이모지 입력">
-          <EmojiPalette choose={({ emoji }) => {
+        {emojiSelection && emojiButton.current && <PickerPopover anchor={emojiButton.current}
+          id={pickerId} label="이모지 입력" close={closeEmoji}>
+          <EmojiPalette choose={(item) => {
+            if (item.kind !== 'emoji') return
             setEmojiSelection(null)
-            insert(emoji, emojiSelection.start, emojiSelection.end)
+            insert(item.emoji, emojiSelection.start, emojiSelection.end)
           }} />
-        </div>}
+        </PickerPopover>}
       </div>
     </div>
   )
