@@ -134,9 +134,8 @@ pub fn router(state: auth::State) -> Router {
         .route(DIRECT_ROOM_PATH, get(rooms::direct))
         .route(DIRECTORY_PATH, get(directory::snapshot))
         .route(PROFILE_AVATAR_PATH, put(directory::set_avatar))
-        .route(ctalk_protocol::EMOJI_PATH, get(attachments::emoji::catalog))
-        .route("/api/v1/emoji/{name}", get(attachments::emoji::image).put(attachments::emoji::register)
-            .layer(DefaultBodyLimit::max(ctalk_protocol::CUSTOM_EMOJI_MAX_BYTES)))
+        .merge(attachments::emoji::router(ctalk_protocol::CustomContentKind::Emoji))
+        .merge(attachments::emoji::router(ctalk_protocol::CustomContentKind::Gif))
         .route("/api/v1/directory/members", get(directory::members))
         .route(
             "/api/v1/directory/members/{user_id}",

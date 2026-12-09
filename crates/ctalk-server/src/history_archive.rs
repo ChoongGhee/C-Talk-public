@@ -418,7 +418,7 @@ async fn append(
     let custom_emoji: HashSet<String> = if archive.ids.is_empty() {
         HashSet::new()
     } else {
-        sqlx::query_scalar("SELECT name FROM custom_emoji")
+        sqlx::query_scalar("SELECT name FROM custom_emoji WHERE kind='emoji'")
             .fetch_all(&mut *db).await?.into_iter().collect()
     };
     for (batch, entries) in archive.messages.chunks(200).enumerate() {

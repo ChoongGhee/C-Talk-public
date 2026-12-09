@@ -224,7 +224,8 @@ pub async fn apply(
     .fetch_optional(&mut *db)
     .await?;
     let anonymous_poll = matches!(body, PollCreateAnonymous { .. });
-    let creation = anonymous_poll || matches!(body, MessageCreate { .. } | PollCreate { .. });
+    let creation = anonymous_poll
+        || matches!(body, MessageCreate { .. } | MessageGifCreate { .. } | PollCreate { .. });
     if creation {
         if id.get_version_num() != 4 {
             return Err(ApiError(Code::InvalidRequest));
@@ -241,14 +242,6 @@ pub async fn apply(
                 ..
             } => {
                 validate_text(db, room, text, mentions, !attachment_ids.is_empty()).await?;
-                if let Some(parent) = reply_to_message_id {
-                    let visible: bool = sqlx::query_scalar(
-                        "SELECT EXISTS(SELECT 1 FROM messages WHERE room_id=$1 AND message_id=$2 AND deleted_at IS NULL)",
-                    ).bind(rid).bind(parent).fetch_one(&mut *db).await?;
-                    if !visible {
-                        return Err(ApiError(Code::MessageNotFound));
-                    }
-                }
                 (
                     Some(text.as_str()),
                     *reply_to_message_id,
@@ -257,6 +250,8 @@ pub async fn apply(
                     attachment_ids.as_slice(),
                 )
             }
+            MessageGifCreate { reply_to_message_id, .. } =>
+                (Some(""), *reply_to_message_id, &[][..], None, &[][..]),
             PollCreate { title, options, .. } | PollCreateAnonymous { title, options, .. } => {
                 if !valid_poll(title.trim(), options) {
                     return Err(ApiError(Code::InvalidRequest));
@@ -271,6 +266,18 @@ pub async fn apply(
             }
             _ => unreachable!(),
         };
+        if let Some(parent) = reply {
+            let visible: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE room_id=$1 AND message_id=$2 AND deleted_at IS NULL)",
+            )
+            .bind(rid)
+            .bind(parent)
+            .fetch_one(&mut *db)
+            .await?;
+            if !visible {
+                return Err(ApiError(Code::MessageNotFound));
+            }
+        }
         let seq = room.last_message_seq + 1;
         sqlx::query("INSERT INTO messages (room_id,message_id,message_seq,sender_id,kind,text,reply_to_message_id,search_text)
                      VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
@@ -278,6 +285,9 @@ pub async fn apply(
             .bind(text).bind(reply).bind(text.map(search::key)).execute(&mut *db).await?;
         store_mentions(db, rid, id, mentions).await?;
         attachments::attach(db, rid, actor, id, files).await?;
+        if let MessageGifCreate { name, .. } = body {
+            attachments::emoji::attach_gif(db, rid, actor, id, name).await?;
+        }
         if let Some((title, options, anonymous)) = poll {
             sqlx::query("INSERT INTO polls(room_id,message_id,title,anonymous) VALUES($1,$2,$3,$4)")
                 .bind(rid)

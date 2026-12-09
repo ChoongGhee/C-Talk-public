@@ -193,7 +193,7 @@ function RegisterEmoji({ done, close }: { done: (item: CustomEmoji) => void; clo
       value={name} onChange={(event) => setName(event.target.value.toLowerCase())} />
     <input type="file" aria-label="이모지 이미지" accept=".png,.gif,.webp,image/png,image/gif,image/webp"
       onChange={(event) => { setFile(event.target.files?.[0]); setError('') }} />
-    <small>PNG, GIF, WebP · 최대 256×256 · 256 KiB</small>
+    <small>PNG, GIF, WebP · 최대 256 KiB</small>
     <div><button type="button" onClick={close}>취소</button>
       <button className="primary" type="button" disabled={!file || !customEmojiName.test(name)}
         onClick={() => void register()}>{busy ? '등록 중…' : '등록'}</button></div>

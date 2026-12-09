@@ -110,7 +110,7 @@ impl Entry {
 }
 
 async fn entry(db: &mut PgConnection, id: Uuid) -> Result<Option<Entry>, ApiError> {
-    Ok(sqlx::query_as("SELECT attachment_id,room_id,uploader_id,membership_id,file_key,name,media_type,size_bytes,content_digest
+    Ok(sqlx::query_as("SELECT attachment_id,room_id,uploader_id,membership_id,coalesce(file_key,gif_file_key) AS file_key,name,media_type,size_bytes,content_digest
                       FROM attachments WHERE attachment_id=$1")
         .bind(id).fetch_optional(db).await?)
 }
@@ -317,7 +317,7 @@ pub async fn download(
             .await?
             .ok_or(ApiError(Code::RoomNotFound))?;
         sqlx::query_as::<_, (Uuid, String, String, i64)>(
-            "SELECT a.file_key,a.name,a.media_type,a.size_bytes FROM attachments a
+            "SELECT coalesce(a.file_key,a.gif_file_key),a.name,a.media_type,a.size_bytes FROM attachments a
              JOIN messages m ON m.room_id=a.room_id AND m.message_id=a.message_id
              WHERE a.room_id=$1 AND a.attachment_id=$2 AND m.deleted_at IS NULL",
         )

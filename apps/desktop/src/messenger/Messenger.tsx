@@ -265,7 +265,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
     Math.max(195, Math.min(365, window.innerWidth - 500, value))
 
   return (
-    <CustomEmojiProvider online={online} enabled={native}><AttachmentViewerProvider><AvatarPhotos.Provider value={avatarPhotos}><main
+    <CustomEmojiProvider key={user?.id} online={online} enabled={native}><AttachmentViewerProvider><AvatarPhotos.Provider value={avatarPhotos}><main
       className="messenger"
       style={{ '--side-width': width + 'px' } as CSSProperties}
     >

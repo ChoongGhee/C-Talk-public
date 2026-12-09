@@ -46,6 +46,12 @@ pub enum CommandBody {
         mentions: Vec<MentionView>,
         attachment_ids: Vec<Uuid>,
     },
+    #[serde(rename = "message.gif.create")]
+    MessageGifCreate {
+        message_id: Uuid,
+        name: String,
+        reply_to_message_id: Option<Uuid>,
+    },
     #[serde(rename = "message.direct.create")]
     DirectMessageCreate {
         peer_user_id: Uuid,
@@ -103,6 +109,7 @@ impl CommandBody {
     pub fn message_id(&self) -> Option<Uuid> {
         match self {
             Self::MessageCreate { message_id, .. }
+            | Self::MessageGifCreate { message_id, .. }
             | Self::DirectMessageCreate { message_id, .. }
             | Self::MessageEdit { message_id, .. }
             | Self::MessageDelete { message_id }

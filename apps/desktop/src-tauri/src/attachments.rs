@@ -207,9 +207,10 @@ fn clipboard_gif_preserves_the_stream_without_allocation_padding() {
 pub(super) async fn custom_emoji(
     window: WebviewWindow,
     state: State<'_, Desktop>,
+    kind: Option<ctalk_protocol::CustomContentKind>,
 ) -> CommandResult<Vec<ctalk_protocol::CustomEmoji>> {
     main_window(&window)?;
-    Ok(state.manager()?.custom_emoji().await?)
+    Ok(state.manager()?.custom_content(kind.unwrap_or_default()).await?)
 }
 
 #[tauri::command]
@@ -222,11 +223,17 @@ pub(super) async fn register_emoji(
     let name = request.headers().get("x-ctalk-emoji-name")
         .and_then(|name| name.to_str().ok())
         .ok_or_else(invalid)?;
+    use ctalk_protocol::CustomContentKind;
+    let kind = match request.headers().get("x-ctalk-content-kind").map(|value| value.as_bytes()) {
+        None | Some(b"emoji") => CustomContentKind::Emoji,
+        Some(b"gif") => CustomContentKind::Gif,
+        _ => return Err(invalid()),
+    };
     let InvokeBody::Raw(bytes) = request.body() else { return Err(invalid()) };
-    if bytes.len() > ctalk_protocol::CUSTOM_EMOJI_MAX_BYTES {
+    if bytes.len() > kind.max_bytes() {
         return Err(attachment_error(ClientError::Remote(ErrorCode::PayloadTooLarge)));
     }
-    Ok(state.manager()?.register_emoji(name, bytes.clone()).await?)
+    Ok(state.manager()?.register_content(kind, name, bytes.clone()).await?)
 }
 
 #[tauri::command]
@@ -234,9 +241,10 @@ pub(super) async fn emoji_image(
     window: WebviewWindow,
     state: State<'_, Desktop>,
     name: String,
+    kind: Option<ctalk_protocol::CustomContentKind>,
 ) -> CommandResult<Response> {
     main_window(&window)?;
-    Ok(Response::new(state.manager()?.emoji_image(&name).await?))
+    Ok(Response::new(state.manager()?.content_image(kind.unwrap_or_default(), &name).await?))
 }
 
 #[tauri::command]

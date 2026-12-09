@@ -225,3 +225,171 @@ async fn postgres_attachment_stream_and_room_permissions(pool: PgPool) {
         StatusCode::NOT_FOUND
     );
 }
+
+#[sqlx::test]
+#[ignore = "requires a disposable PostgreSQL test cluster with CREATE DATABASE"]
+async fn postgres_custom_content_uses_separate_catalogs_and_shared_gif_files(pool: PgPool) {
+    for name in ["registrar", "peer", "outsider"] {
+        auth::create_user(&pool, name, name, PASSWORD, Role::User)
+            .await
+            .unwrap();
+    }
+    let root = tempfile::tempdir().unwrap();
+    let mut state = auth::State::new(pool.clone(), auth::DuplicateLogin::Reject).unwrap();
+    state.attachments = Some(crate::attachments::Storage::open(root.path().to_owned()).unwrap());
+    let app = http::router(state.clone());
+    let registrar: LoginResponse =
+        decode(sign_in(&app, "registrar", PASSWORD).await, StatusCode::OK).await;
+    let peer: LoginResponse = decode(sign_in(&app, "peer", PASSWORD).await, StatusCode::OK).await;
+    let outsider: LoginResponse =
+        decode(sign_in(&app, "outsider", PASSWORD).await, StatusCode::OK).await;
+
+    // A valid GIF with a 512×64 canvas and one 1×1 frame.
+    let gif =
+        b"GIF89a\0\x02\x40\0\x80\0\0\0\0\0\xff\xff\xff,\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0;";
+    let mut oversized_canvas = gif.to_vec();
+    oversized_canvas[6..10].copy_from_slice(&[0, 16, 0, 16]);
+    let mut larger_gif = gif[..19].to_vec();
+    larger_gif.extend([0x21, 0xfe]);
+    for _ in 0..1100 {
+        larger_gif.push(255);
+        larger_gif.extend([b'x'; 255]);
+    }
+    larger_gif.push(0);
+    larger_gif.extend_from_slice(&gif[19..]);
+
+    let token = registrar.session_token.as_str();
+    for path in ["/api/v1/emoji/wide", "/api/v1/gif/wide"] {
+        assert_eq!(
+            put(&app, path, token, gif).await.status(),
+            StatusCode::CREATED
+        );
+        assert_eq!(
+            put(&app, path, token, gif).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        put(&app, "/api/v1/emoji/large", token, &larger_gif)
+            .await
+            .status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(
+        put(&app, "/api/v1/gif/large", token, &larger_gif)
+            .await
+            .status(),
+        StatusCode::CREATED
+    );
+    for rejected in [&oversized_canvas[..], &gif[..gif.len() - 1]] {
+        assert_eq!(
+            put(&app, "/api/v1/gif/invalid", token, rejected)
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    for (path, names) in [
+        ("/api/v1/emoji", vec!["wide"]),
+        ("/api/v1/gif", vec!["large", "wide"]),
+    ] {
+        let items: Vec<ctalk_protocol::CustomEmoji> = decode(
+            call(&app, Method::GET, path, Some(&peer.session_token), None).await,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.name.as_str())
+                .collect::<Vec<_>>(),
+            names
+        );
+        assert!(items.iter().all(|item| item.media_type == "image/gif"));
+    }
+
+    let digest = auth::digest(token);
+    let room = create_room(&state, &digest, "catalog gifs", vec![peer.user.user_id]).await;
+    let mut parent = None;
+    let mut downloads = Vec::new();
+    for _ in 0..2 {
+        let message_id = Uuid::new_v4();
+        let command = Command {
+            command_id: Uuid::new_v4(),
+            room_id: Some(room),
+            body: CommandBody::MessageGifCreate {
+                message_id,
+                name: "large".into(),
+                reply_to_message_id: parent,
+            },
+        };
+        let (receipt, delivered) = crate::messaging::submit(&state, &digest, command.clone())
+            .await
+            .unwrap();
+        assert_eq!(receipt.outcome, Outcome::Committed);
+        let delivered = delivered.unwrap();
+        let RoomEventBody::MessageCreated { message } = &delivered.events[0].payload else {
+            panic!("expected a regular attachment event")
+        };
+        assert_eq!(message.reply_to_message_id, parent);
+        assert_eq!(message.attachments[0].name, "large.gif");
+        assert_eq!(message.attachments[0].media_type, "image/gif");
+        downloads.push(attachment_path(room, message.attachments[0].attachment_id));
+        let (repeat, duplicate) = crate::messaging::submit(&state, &digest, command)
+            .await
+            .unwrap();
+        assert_eq!(repeat.event_id, receipt.event_id);
+        assert!(duplicate.is_none());
+        parent = Some(message_id);
+    }
+
+    assert_ne!(downloads[0], downloads[1]);
+    let unique_files: i64 =
+        sqlx::query_scalar("SELECT count(DISTINCT gif_file_key) FROM attachments")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(unique_files, 1);
+    let message_id = parent.unwrap();
+    for (name, outcome) in [("large", Outcome::Rejected), ("wide", Outcome::Committed)] {
+        let (receipt, _) = crate::messaging::submit(
+            &state,
+            &digest,
+            Command {
+                command_id: Uuid::new_v4(),
+                room_id: Some(room),
+                body: CommandBody::ReactionSet {
+                    message_id,
+                    reaction_id: format!("custom:{name}"),
+                    active: true,
+                },
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.outcome, outcome);
+    }
+    for path in downloads {
+        let received = call(&app, Method::GET, &path, Some(&peer.session_token), None).await;
+        assert_eq!(received.status(), StatusCode::OK);
+        assert_eq!(
+            &to_bytes(received.into_body(), larger_gif.len())
+                .await
+                .unwrap()[..],
+            &larger_gif
+        );
+        assert_eq!(
+            call(
+                &app,
+                Method::GET,
+                &path,
+                Some(&outsider.session_token),
+                None
+            )
+            .await
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+}

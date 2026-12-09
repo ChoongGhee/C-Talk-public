@@ -129,23 +129,29 @@ impl ServerApiClient {
         json(self.http.get(self.url(&path)).bearer_auth(token)).await
     }
 
-    pub(crate) async fn custom_emoji(&self, token: &str) -> Result<Vec<ctalk_protocol::CustomEmoji>, ClientError> {
-        json(self.http.get(self.url(ctalk_protocol::EMOJI_PATH)).bearer_auth(token)).await
+    pub(crate) async fn custom_content(
+        &self, token: &str, kind: ctalk_protocol::CustomContentKind,
+    ) -> Result<Vec<ctalk_protocol::CustomEmoji>, ClientError> {
+        json(self.http.get(self.url(kind.path())).bearer_auth(token)).await
     }
 
-    pub(crate) async fn register_emoji(&self, token: &str, name: &str, bytes: Vec<u8>) -> Result<ctalk_protocol::CustomEmoji, ClientError> {
-        if bytes.len() > ctalk_protocol::CUSTOM_EMOJI_MAX_BYTES {
+    pub(crate) async fn register_content(
+        &self, token: &str, kind: ctalk_protocol::CustomContentKind, name: &str, bytes: Vec<u8>,
+    ) -> Result<ctalk_protocol::CustomEmoji, ClientError> {
+        if bytes.len() > kind.max_bytes() {
             return Err(ClientError::Remote(ErrorCode::PayloadTooLarge));
         }
-        let url = self.emoji_url(name)?;
+        let url = self.content_url(kind, name)?;
         json(self.http.put(url).bearer_auth(token).body(bytes)).await
     }
 
-    pub(crate) async fn emoji_image(&self, token: &str, name: &str) -> Result<Vec<u8>, ClientError> {
-        let mut response = response(self.http.get(self.emoji_url(name)?).bearer_auth(token)).await?.response;
+    pub(crate) async fn content_image(
+        &self, token: &str, kind: ctalk_protocol::CustomContentKind, name: &str,
+    ) -> Result<Vec<u8>, ClientError> {
+        let mut response = response(self.http.get(self.content_url(kind, name)?).bearer_auth(token)).await?.response;
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| ClientError::Network)? {
-            if bytes.len() + chunk.len() > ctalk_protocol::CUSTOM_EMOJI_MAX_BYTES {
+            if bytes.len() + chunk.len() > kind.max_bytes() {
                 return Err(ClientError::Protocol);
             }
             bytes.extend_from_slice(&chunk);
@@ -153,11 +159,11 @@ impl ServerApiClient {
         Ok(bytes)
     }
 
-    fn emoji_url(&self, name: &str) -> Result<Url, ClientError> {
+    fn content_url(&self, kind: ctalk_protocol::CustomContentKind, name: &str) -> Result<Url, ClientError> {
         if !ctalk_protocol::valid_custom_emoji_name(name) {
             return Err(ClientError::Remote(ErrorCode::InvalidRequest));
         }
-        Ok(self.url(&format!("{}/{name}", ctalk_protocol::EMOJI_PATH)))
+        Ok(self.url(&format!("{}/{name}", kind.path())))
     }
 
     pub(crate) async fn upload_attachment(

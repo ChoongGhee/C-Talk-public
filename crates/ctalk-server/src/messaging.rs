@@ -103,9 +103,9 @@ pub async fn submit(
     let initial = receipt(&command, member.map(|(id, _)| id));
     let mut result = initial.clone();
     let mut save = tx.begin().await?;
-    let applied = if state.attachments.is_none()
-        && matches!(&command.body, MessageCreate { attachment_ids, .. } if !attachment_ids.is_empty())
-    {
+    let uses_storage = matches!(&command.body, MessageGifCreate { .. })
+        || matches!(&command.body, MessageCreate { attachment_ids, .. } if !attachment_ids.is_empty());
+    let applied = if state.attachments.is_none() && uses_storage {
         Err(ApiError(Code::UnsupportedCommand))
     } else {
         apply(&mut save, actor, &command.body, room.zip(member), &mut result).await

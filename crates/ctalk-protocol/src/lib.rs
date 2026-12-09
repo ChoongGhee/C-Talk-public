@@ -28,10 +28,35 @@ pub const ROOMS_PATH: &str = "/api/v1/rooms";
 pub const WS_PATH: &str = "/api/v1/ws";
 pub const EMOJI_PATH: &str = "/api/v1/emoji";
 pub const CUSTOM_EMOJI_MAX_BYTES: usize = 256 * 1024;
+pub const CUSTOM_GIF_MAX_BYTES: usize = 4 * 1024 * 1024;
 pub const FRAME_LIMIT: usize = 256 * 1024;
 pub const SESSION_ENDED: u16 = 4401;
 pub const CONNECTION_REPLACED: u16 = 4409;
 pub const RESYNC_REQUIRED: u16 = 4410;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CustomContentKind {
+    #[default]
+    Emoji,
+    Gif,
+}
+
+impl CustomContentKind {
+    pub const fn path(self) -> &'static str {
+        match self {
+            Self::Emoji => EMOJI_PATH,
+            Self::Gif => "/api/v1/gif",
+        }
+    }
+
+    pub const fn max_bytes(self) -> usize {
+        match self {
+            Self::Emoji => CUSTOM_EMOJI_MAX_BYTES,
+            Self::Gif => CUSTOM_GIF_MAX_BYTES,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 export type CustomEmoji = { name: string; mediaType: 'image/png' | 'image/gif' | 'image/webp' }
+export type CustomContentKind = 'emoji' | 'gif'
 export const customEmojiName = /^[a-z0-9][a-z0-9_-]{1,23}$/
 export const customEmojiToken = (name: string) => ':ctalk/' + name + ':'
 export const customEmojiReaction = 'custom:'
@@ -9,18 +10,22 @@ export const customEmojiLimit = 256 * 1024
 
 const Catalog = createContext<{
   catalog: ReadonlyMap<string, CustomEmoji>
+  gifCatalog: ReadonlyMap<string, CustomEmoji>
+  gifsAvailable: boolean
   available: boolean
   online: boolean
   refresh: () => void
-  add: (item: CustomEmoji) => void
-  cachedImage: (name: string) => string | undefined
-  image: (item: CustomEmoji) => Promise<string>
+  add: (item: CustomEmoji, kind?: CustomContentKind) => void
+  cachedImage: (name: string, kind?: CustomContentKind) => string | undefined
+  image: (item: CustomEmoji, kind?: CustomContentKind) => Promise<string>
 } | null>(null)
 
 export const useCustomEmoji = () => useContext(Catalog)
 
 export function CustomEmojiProvider({ online, enabled, children }: { online: boolean; enabled: boolean; children: ReactNode }) {
   const [catalog, setCatalog] = useState(() => new Map<string, CustomEmoji>())
+  const [gifCatalog, setGifCatalog] = useState(() => new Map<string, CustomEmoji>())
+  const [gifsAvailable, setGifsAvailable] = useState(false)
   const [available, setAvailable] = useState(false)
   const images = useRef(new Map<string, string | Promise<string>>())
   const lastChecked = useRef(0)
@@ -46,13 +51,17 @@ export function CustomEmojiProvider({ online, enabled, children }: { online: boo
       timer.current = undefined
       pending.current = true
       lastChecked.current = performance.now()
-      void invoke<CustomEmoji[]>('custom_emoji').then((items) => {
-        if (session.current !== observed) return
-        setAvailable(true)
-        // Entries are immutable. Merge to retain a registration that raced the list response.
-        setCatalog((previous) => items.every((item) => previous.has(item.name))
-          ? previous : new Map([...previous, ...items.map((item) => [item.name, item] as const)]))
-      }).catch(() => {}).finally(() => {
+      const read = (kind: CustomContentKind, setSupported: typeof setAvailable, update: typeof setCatalog) =>
+        invoke<CustomEmoji[]>('custom_emoji', { kind }).then((items) => {
+          if (session.current !== observed) return
+          setSupported(true)
+          // Preserve a registration that raced the listing response.
+          update((previous) => items.every((item) => previous.has(item.name))
+            ? previous : new Map([...previous, ...items.map((item) => [item.name, item] as const)]))
+        })
+      void Promise.allSettled([
+        read('emoji', setAvailable, setCatalog), read('gif', setGifsAvailable, setGifCatalog),
+      ]).finally(() => {
         pending.current = false
         if (refreshQueued.current && session.current === observed) {
           refreshQueued.current = false
@@ -71,30 +80,28 @@ export function CustomEmojiProvider({ online, enabled, children }: { online: boo
     }
   }, [refresh])
 
-  const image = useCallback((item: CustomEmoji) => {
-    let requested = images.current.get(item.name)
-    if (!requested) {
-      const current = images.current
-      requested = invoke<ArrayBuffer>('emoji_image', { name: item.name })
-        .then((bytes) => {
-          const src = URL.createObjectURL(new Blob([bytes], { type: item.mediaType }))
-          if (current.get(item.name) === requested) current.set(item.name, src)
-          return src
-        })
-      current.set(item.name, requested)
-      const request = requested
-      void request.catch(() => { if (current.get(item.name) === request) current.delete(item.name) })
-    }
-    return Promise.resolve(requested)
+  const image = useCallback((item: CustomEmoji, kind: CustomContentKind = 'emoji') => {
+    const key = kind + ':' + item.name
+    const current = images.current
+    const cached = current.get(key)
+    if (cached) return Promise.resolve(cached)
+    const request = invoke<ArrayBuffer>('emoji_image', { name: item.name, kind }).then((bytes) => {
+      const src = URL.createObjectURL(new Blob([bytes], { type: item.mediaType }))
+      if (current.get(key) === request) current.set(key, src)
+      return src
+    })
+    current.set(key, request)
+    void request.catch(() => { if (current.get(key) === request) current.delete(key) })
+    return request
   }, [])
-  const cachedImage = useCallback((name: string) => {
-    const entry = images.current.get(name)
+  const cachedImage = useCallback((name: string, kind: CustomContentKind = 'emoji') => {
+    const entry = images.current.get(kind + ':' + name)
     return typeof entry === 'string' ? entry : undefined
   }, [])
-  const add = useCallback((item: CustomEmoji) =>
-    setCatalog((current) => new Map(current).set(item.name, item)), [])
-  const value = useMemo(() => ({ catalog, available, online, refresh, image, cachedImage, add }),
-    [catalog, available, online, refresh, image, cachedImage, add])
+  const add = useCallback((item: CustomEmoji, kind: CustomContentKind = 'emoji') =>
+    (kind === 'gif' ? setGifCatalog : setCatalog)((current) => new Map(current).set(item.name, item)), [])
+  const value = useMemo(() => ({ catalog, gifCatalog, gifsAvailable, available, online, refresh, image, cachedImage, add }),
+    [catalog, gifCatalog, gifsAvailable, available, online, refresh, image, cachedImage, add])
 
   return <Catalog.Provider value={value}>{children}</Catalog.Provider>
 }

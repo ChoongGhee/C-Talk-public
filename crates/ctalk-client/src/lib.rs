@@ -375,19 +375,28 @@ impl SessionManager {
         self.api.own_poll_vote(&session.session_token, room, message).await
     }
 
-    pub async fn custom_emoji(&self) -> Result<Vec<ctalk_protocol::CustomEmoji>, ClientError> {
+    pub async fn custom_content(
+        &self, kind: ctalk_protocol::CustomContentKind,
+    ) -> Result<Vec<ctalk_protocol::CustomEmoji>, ClientError> {
         let session = self.ready_session(false).await?;
-        self.api.custom_emoji(&session.session_token).await
+        let catalog = self.api.custom_content(&session.session_token, kind).await?;
+        self.finish_session(session.session_id, catalog)
     }
 
-    pub async fn register_emoji(&self, name: &str, bytes: Vec<u8>) -> Result<ctalk_protocol::CustomEmoji, ClientError> {
+    pub async fn register_content(
+        &self, kind: ctalk_protocol::CustomContentKind, name: &str, bytes: Vec<u8>,
+    ) -> Result<ctalk_protocol::CustomEmoji, ClientError> {
         let session = self.ready_session(false).await?;
-        self.api.register_emoji(&session.session_token, name, bytes).await
+        let saved = self.api.register_content(&session.session_token, kind, name, bytes).await?;
+        self.finish_session(session.session_id, saved)
     }
 
-    pub async fn emoji_image(&self, name: &str) -> Result<Vec<u8>, ClientError> {
+    pub async fn content_image(
+        &self, kind: ctalk_protocol::CustomContentKind, name: &str,
+    ) -> Result<Vec<u8>, ClientError> {
         let session = self.ready_session(false).await?;
-        self.api.emoji_image(&session.session_token, name).await
+        let image = self.api.content_image(&session.session_token, kind, name).await?;
+        self.finish_session(session.session_id, image)
     }
 
     pub async fn set_avatar(&self, avatar: Option<String>) -> Result<(), ClientError> {
