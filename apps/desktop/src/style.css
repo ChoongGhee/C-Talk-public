@@ -109,7 +109,7 @@ button svg {
   --danger: #f3a4b3;
   color-scheme: dark;
 }
-:is(.connection-panel, .native-dialog, .modal, .room-name-editor, .message-editor, .admin-directory-search, .settings-view, .poll-composer, .content-picker)
+:is(.connection-panel, .native-dialog, .modal, .message-editor, .admin-directory-search, .settings-view, .poll-composer, .content-picker)
   :is(input:not([type='checkbox'], [type='radio'], [type='file']), select, textarea) {
   min-width: 0;
   min-height: var(--control-height);
@@ -121,7 +121,7 @@ button svg {
   font: inherit;
   font-weight: 400;
 }
-:is(.connection-panel, .native-dialog, .modal, .room-name-editor, .admin-directory-search, .settings-view)
+:is(.connection-panel, .native-dialog, .modal, .admin-directory-search, .settings-view)
   :is(input:not([type='checkbox'], [type='radio'], [type='file']), select, textarea):disabled {
   color: var(--muted);
   background: var(--surface);
@@ -739,6 +739,15 @@ kbd {
   gap: 10px;
   overflow-wrap: anywhere;
 }
+.room-cover-choice {
+  display: grid;
+  place-items: center;
+  padding: 4px;
+  border: 1px solid var(--line2);
+  border-radius: var(--control-radius);
+}
+.room-cover-choice:hover:not(:disabled) { background: var(--track); }
+.room-cover-preview p { margin-block: 3px 7px; }
 .room-cover-preview .room-icon {
   width: 52px;
   height: 52px;
@@ -969,15 +978,6 @@ aside.room-announcement > p {
 .head-titles {
   min-width: 0;
   flex: 1;
-}
-.room-name-editor {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.room-name-editor > input {
-  flex: 1 1 90px;
 }
 .head-titles h2 {
   overflow: hidden;

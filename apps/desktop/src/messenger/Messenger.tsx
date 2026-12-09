@@ -3,7 +3,6 @@ import {
   Bot,
   FileInput,
   FileOutput,
-  ImagePlus,
   LogOut,
   Megaphone,
   Pencil,
@@ -22,7 +21,7 @@ import { Composer } from './Composer'
 import { ConnectionPanel } from './ConnectionPanel'
 import { trace } from '../diagnostics'
 import { MessageSearch } from './NativeDialogs'
-import { RoomAnnouncementEditor, RoomCoverEditor, RoomCreate, RoomInvite, RoomLeave, RoomMembers, RoomNameEditor } from './GroupDialog'
+import { RoomAnnouncementEditor, RoomCreate, RoomInfoEditor, RoomInvite, RoomLeave, RoomMembers } from './GroupDialog'
 import { SettingsView } from './SettingsView'
 import { MemberDirectory, type DirectoryMember, type DirectorySnapshot } from './MemberDirectory'
 import { RoomIcon, RoomList } from './RoomList'
@@ -83,9 +82,8 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
   const [roomTool, setRoomTool] = useState<{ roomId: string; kind: RoomTool } | null>(null)
   const activeTool = room && roomTool?.roomId === room.id && (roomTool.kind !== 'invite' || canManageRoom)
     ? roomTool.kind : null
-  const [renaming, setRenaming] = useState<{ roomId: string; trigger: HTMLButtonElement } | null>(null)
+  const [editingRoom, setEditingRoom] = useState<string | null>(null)
   const [editingAnnouncement, setEditingAnnouncement] = useState<string | null>(null)
-  const [editingCover, setEditingCover] = useState<string | null>(null)
   const announcementButton = useRef<HTMLButtonElement>(null)
   const [leaving, setLeaving] = useState<{ roomId: string; trigger: HTMLElement } | null>(null)
   const leavingRoom = native && leaving ? rooms.find((item) => item.id === leaving.roomId && item.kind === 'group') : undefined
@@ -135,8 +133,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
   useEffect(() => {
     setRoomTool((current) => current?.roomId === roomId ? current : null)
     setEditingAnnouncement((current) => current === roomId ? current : null)
-    setEditingCover((current) => current === roomId ? current : null)
-    setRenaming((current) => current?.roomId === roomId ? current : null)
+    setEditingRoom((current) => current === roomId ? current : null)
     setLeaving((current) => current?.roomId === roomId ? current : null)
   }, [roomId])
   function closeRoomTool(restoreFocus = true) {
@@ -160,11 +157,6 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
     setRoomTool({ roomId: room.id, kind })
   }
   const openRoomSearch = room && native && online ? () => openRoomTool('search') : undefined
-  function closeRename() {
-    setRenaming((current) => current?.roomId === roomId ? null : current)
-    if (renaming?.roomId === roomId && renaming.trigger.isConnected
-      && document.activeElement?.closest('.room-name-editor')) renaming.trigger.focus({ preventScroll: true })
-  }
   function closeLeave() {
     if (!leaving) return
     const { trigger } = leaving
@@ -370,23 +362,16 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
             {memberId ? <Avatar member={{ id: memberId, name: memberId === user?.id ? user.name : roomTitle }} presence={native} />
               : room && <RoomIcon room={room} />}
             <div className="head-titles">
-              {room && canManageRoom && renaming?.roomId === room.id
-                ? <RoomNameEditor key={room.id} room={room} attempts={roomAttempts.current} close={closeRename} />
-                : <>
-                  <h2>{roomTitle}</h2>
-                  <p>{room?.description ?? (peer ? '개인 대화' : '')}
-                    {native && memberId && <> · <Presence userId={memberId} label /></>}</p>
-                </>}
+              <h2>{roomTitle}</h2>
+              <p>{room?.description ?? (peer ? '개인 대화' : '')}
+                {native && memberId && <> · <Presence userId={memberId} label /></>}</p>
             </div>
-            {canManageRoom && <IconButton label="이름 변경" disabled={!online}
-              aria-expanded={renaming?.roomId === roomId}
-              onClick={(event) => setRenaming({ roomId, trigger: event.currentTarget })}><Pencil size={16} /></IconButton>}
+            {canManageRoom && <IconButton label="채팅방 정보 편집" disabled={!online}
+              aria-haspopup="dialog" onClick={() => setEditingRoom(roomId)}><Pencil size={16} /></IconButton>}
             {canManageRoom && room?.announcement && <IconButton ref={announcementButton}
               label={room.announcement.text ? '공지 수정' : '공지 등록'} disabled={!online}
               aria-expanded={editingAnnouncement === room.id}
               onClick={() => setEditingAnnouncement((current) => current === room.id ? null : room.id)}><Megaphone size={17} /></IconButton>}
-            {canManageRoom && room?.cover && <IconButton label="채팅방 대표 이미지 편집" disabled={!online}
-              aria-haspopup="dialog" onClick={() => setEditingCover(room.id)}><ImagePlus size={17} /></IconButton>}
             {room && native && (
               <IconButton label="메시지 검색" disabled={!openRoomSearch}
                 aria-expanded={activeTool === 'search'} aria-controls={roomPanelId}
@@ -487,8 +472,8 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
         importHistory={canImport ? () => openHistoryImport() : undefined} online={online} />}
       {leavingRoom && <RoomLeave key={leavingRoom.id} room={leavingRoom}
         attempts={roomAttempts.current} close={closeLeave} />}
-      {canManageRoom && room?.cover && editingCover === room.id && <RoomCoverEditor key={'cover:' + room.id}
-        room={room} attempts={roomAttempts.current} close={() => setEditingCover(null)} />}
+      {canManageRoom && room && editingRoom === room.id && <RoomInfoEditor key={room.id}
+        room={room} attempts={roomAttempts.current} close={() => setEditingRoom(null)} />}
       {native && panel === 'create' && <RoomCreate directory={directory} peer={groupPeer}
         open={setPendingRoom} close={() => setPanel(null)} />}
       {canImport && panel === 'import' && <HistoryImport rooms={rooms} directory={directory} selfId={user?.id} destinationRoomId={importRoomId} close={() => setPanel(null)}

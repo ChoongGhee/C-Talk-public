@@ -12,7 +12,7 @@ type RoomAction = ReturnType<typeof useRoomAction>
 
 type RoomAttempts = Map<string, TrackedCommand>
 
-function useRoomAction(done: (roomId: string | null) => void, attempts?: RoomAttempts, key = '') {
+function useRoomAction(done: (roomId: string | null, command: TrackedCommand) => void, attempts?: RoomAttempts, key = '') {
   const [attempt, setAttempt] = useState<TrackedCommand | null>(() => attempts?.get(key) ?? null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -34,7 +34,7 @@ function useRoomAction(done: (roomId: string | null) => void, attempts?: RoomAtt
       if (receipt && attempts?.get(key) === command) attempts.delete(key)
       if (receipt?.outcome === 'committed') {
         setAttempt(null)
-        if (mounted.current) done(receipt.roomId)
+        if (mounted.current) done(receipt.roomId, command)
       } else if (receipt?.outcome === 'rejected') {
         setAttempt(null)
         setError('요청이 거부되었습니다. ' + (receipt.error?.code ?? ''))
@@ -49,14 +49,14 @@ function useRoomAction(done: (roomId: string | null) => void, attempts?: RoomAtt
   return { attempt, busy, error, run }
 }
 
-function ActionStatus({ action, online }: { action: RoomAction; online: boolean }) {
+function ActionStatus({ action, online, label }: { action: RoomAction; online: boolean; label?: string }) {
   return <>
-    {action.error && <p role="alert">{action.error}</p>}
-    {action.busy && <p role="status">서버 응답을 기다리는 중입니다.</p>}
+    {action.error && <p role="alert">{label && label + ' · '}{action.error}</p>}
+    {action.busy && <p role="status">{label && label + ' · '}서버 응답을 기다리는 중입니다.</p>}
     {!action.busy && action.attempt && <div>
-      <p role="status">요청 결과를 확인하지 못했습니다.</p>
+      <p role="status">{label && label + ' · '}요청 결과를 확인하지 못했습니다.</p>
       <button type="button" className="primary" disabled={!online}
-        onClick={() => { if (action.attempt) void action.run(action.attempt, true) }}>다시 확인하고 재시도</button>
+        onClick={() => { if (action.attempt) void action.run(action.attempt, true) }}>{label && label + ' '}다시 확인하고 재시도</button>
     </div>}
   </>
 }
@@ -278,37 +278,6 @@ export function RoomLeave({ room, attempts, close }: { room: Room; attempts: Roo
   </Modal>
 }
 
-export function RoomNameEditor({ room, attempts, close }: { room: Room; attempts: RoomAttempts; close: () => void }) {
-  const key = 'name:' + room.id
-  const pending = attempts.get(key)
-  const [name, setName] = useState(pending?.kind === 'room.rename' && typeof pending.data.name === 'string'
-    ? pending.data.name : room.name)
-  const action = useRoomAction(close, attempts, key)
-  const online = useChat((state) => state.online)
-  const input = useRef<HTMLInputElement>(null)
-  const composing = useRef(false)
-  useEffect(() => { input.current?.focus({ preventScroll: true }) }, [])
-  const canSave = online && !action.attempt && Boolean(name.trim()) && name.trim() !== room.name
-  return <form className="room-name-editor" onSubmit={(event) => {
-    event.preventDefault()
-    if (canSave && !composing.current) void action.run(trackedCommand(room.id, 'room.rename', { name: name.trim() }))
-  }} onKeyDown={(event) => {
-    if (event.key === 'Escape' && !event.nativeEvent.isComposing && !composing.current && !action.attempt) {
-      event.stopPropagation()
-      close()
-    }
-  }}>
-    <input ref={input} aria-label="방 이름" value={name} maxLength={80} readOnly={Boolean(action.attempt)}
-      onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }}
-      onChange={(event) => setName(event.target.value)} />
-    {!action.attempt && <div className="group-actions">
-      <button className="primary" disabled={!canSave}>저장</button>
-      <button type="button" className="secondary" onClick={close}>취소</button>
-    </div>}
-    <ActionStatus action={action} online={online} />
-  </form>
-}
-
 export function RoomAnnouncementEditor({ room, attempts, close }: { room: Room; attempts: RoomAttempts; close: () => void }) {
   const key = 'announcement:' + room.id
   const field = useId()
@@ -349,47 +318,95 @@ export function RoomAnnouncementEditor({ room, attempts, close }: { room: Room; 
   </form>
 }
 
-export function RoomCoverEditor({ room, attempts, close }: { room: Room; attempts: RoomAttempts; close: () => void }) {
+export function RoomInfoEditor({ room, attempts, close }: { room: Room; attempts: RoomAttempts; close: () => void }) {
   const online = useChat((state) => state.online)
-  const input = useRef<HTMLInputElement>(null)
+  const id = useId()
+  const picker = useRef<HTMLInputElement>(null)
+  const composing = useRef(false)
+  const preparingRef = useRef(false)
+  const nameKey = 'name:' + room.id
+  const coverKey = 'cover:' + room.id
+  const [name, setName] = useState(() => String(attempts.get(nameKey)?.data.name ?? room.name))
+  const [cover, setCover] = useState(() => {
+    const pending = attempts.get(coverKey)
+    return pending ? pending.data.jpeg as string | null : room.cover?.jpeg ?? null
+  })
+  const [savedName, setSavedName] = useState(room.name)
+  const [savedCover, setSavedCover] = useState(room.cover?.jpeg ?? null)
+  const [nameConfirmed, setNameConfirmed] = useState(false)
+  const [coverConfirmed, setCoverConfirmed] = useState(false)
   const [preparing, setPreparing] = useState(false)
   const [fileError, setFileError] = useState('')
-  const action = useRoomAction(close, attempts, 'cover:' + room.id)
-  const busy = preparing || action.busy
+  const rename = useRoomAction((_, command) => {
+    setSavedName(command.data.name as string)
+    setNameConfirmed(true)
+  }, attempts, nameKey)
+  const changeCover = useRoomAction((_, command) => {
+    setSavedCover(command.data.jpeg as string | null)
+    setCoverConfirmed(true)
+  }, attempts, coverKey)
+  const busy = rename.busy || changeCover.busy || preparing
+  const changeName = !rename.attempt && name.trim() !== savedName
+  const replaceCover = !changeCover.attempt && cover !== savedCover
+  const canSave = online && !busy && (!changeName || Boolean(name.trim())) && (changeName || replaceCover)
 
-  async function save(file: File | null) {
-    if (!online || busy || action.attempt) return
+  async function preview(file: File) {
+    if (preparingRef.current || busy || changeCover.attempt) return
+    preparingRef.current = true
     setPreparing(true)
     setFileError('')
     try {
-      const jpeg = file ? await avatarThumbnail(file, '채팅방 대표 사진') : null
-      await action.run(trackedCommand(room.id, 'room.cover.set', { jpeg }))
+      setCover(await avatarThumbnail(file, '채팅방 대표 사진'))
+      setCoverConfirmed(false)
     } catch (cause) {
       setFileError(errorMessage(cause))
     } finally {
+      preparingRef.current = false
       setPreparing(false)
     }
   }
 
-  return <Modal title="채팅방 대표 이미지" close={() => { if (!busy) close() }}>
-    <div className="native-dialog">
-      <div className="room-cover-preview"><RoomIcon room={room} /><strong>{room.name}</strong></div>
-      <input ref={input} type="file" hidden accept="image/jpeg,image/png,image/webp" aria-label="채팅방 이미지 파일"
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    if (!canSave || composing.current || preparingRef.current) return
+    if (changeName) void rename.run(trackedCommand(room.id, 'room.rename', { name: name.trim() }))
+    if (replaceCover) void changeCover.run(trackedCommand(room.id, 'room.cover.set', { jpeg: cover }))
+  }
+
+  return <Modal title="채팅방 정보 편집" close={() => { if (!busy) close() }}>
+    <form className="native-dialog room-info-editor" onSubmit={submit}>
+      <div className="room-cover-preview">
+        <button className="room-cover-choice" type="button" aria-label="채팅방 이미지 선택"
+          disabled={busy || Boolean(changeCover.attempt)} onClick={() => picker.current?.click()}>
+          <RoomIcon room={{ ...room, cover: { jpeg: cover } }} />
+        </button>
+        <div>
+          <strong>대표 이미지</strong>
+          <p className="muted">이미지를 눌러 변경하세요.</p>
+          {cover && <button type="button" className="secondary" disabled={busy || Boolean(changeCover.attempt)}
+            onClick={() => { setCover(null); setCoverConfirmed(false); setFileError('') }}>기본 이미지로 복원</button>}
+        </div>
+      </div>
+      <input ref={picker} type="file" hidden accept="image/jpeg,image/png,image/webp" aria-label="채팅방 이미지 파일"
         onChange={(event) => {
           const file = event.currentTarget.files?.[0]
           event.currentTarget.value = ''
-          if (file) void save(file)
+          if (file) void preview(file)
         }} />
-      {fileError && <p role="alert">{fileError}</p>}
-      {preparing && !action.busy && <p role="status">이미지를 준비하는 중입니다.</p>}
-      <ActionStatus action={action} online={online} />
-      {!action.attempt && <div className="group-actions">
-        <button type="button" className="primary" disabled={busy || !online} onClick={() => input.current?.click()}>
-          {room.cover?.jpeg ? '이미지 변경' : '이미지 선택'}
-        </button>
-        {room.cover?.jpeg && <button type="button" className="secondary" disabled={busy || !online}
-          onClick={() => void save(null)}>이미지 삭제</button>}
-      </div>}
-    </div>
+      {fileError && <p className="error" role="alert">{fileError}</p>}
+      {preparing && <p role="status">이미지를 준비하는 중입니다.</p>}
+      {coverConfirmed && <p className="muted" role="status">대표 이미지를 저장했습니다.</p>}
+      <ActionStatus action={changeCover} online={online && !busy} label="이미지" />
+      <label htmlFor={id}>채팅방 이름</label>
+      <input id={id} value={name} maxLength={80} readOnly={busy || Boolean(rename.attempt)}
+        onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }}
+        onChange={(event) => { setName(event.target.value); setNameConfirmed(false) }} />
+      {nameConfirmed && <p className="muted" role="status">채팅방 이름을 저장했습니다.</p>}
+      <ActionStatus action={rename} online={online && !busy} label="이름" />
+      <div className="group-actions">
+        <button className="primary" disabled={!canSave}>저장</button>
+        <button type="button" className="secondary" disabled={busy} onClick={close}>닫기</button>
+      </div>
+    </form>
   </Modal>
 }
