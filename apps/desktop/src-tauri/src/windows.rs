@@ -1,20 +1,12 @@
-use crate::{restore_window, Desktop, IpcError};
-use ::windows::{
-    core::{h, HSTRING},
-    Data::Xml::Dom::XmlDocument,
-    Foundation::TypedEventHandler,
-    UI::Notifications::{
-        NotificationSetting, ToastNotification, ToastNotificationManager, ToastNotifier,
-    },
-};
-use ctalk_client::{CommittedNotice, NoticeKind, SessionManager};
+use crate::IpcError;
+use ctalk_client::SessionManager;
 use std::{
     ffi::c_void,
     ptr,
     sync::{Arc, OnceLock, Weak},
     time::Duration,
 };
-use tauri::{AppHandle, Manager};
+use tauri::{image::Image, UserAttentionType, WebviewWindow};
 use windows_sys::Win32::{
     System::Power::{
         PowerRegisterSuspendResumeNotification, PowerUnregisterSuspendResumeNotification,
@@ -224,126 +216,87 @@ pub(super) fn windows_autostart(enabled: Option<bool>) -> Result<bool, IpcError>
     })
 }
 
-pub(super) struct ActiveToast {
-    pub notice: CommittedNotice,
-    notifier: ToastNotifier,
-    toast: ToastNotification,
-    app_id: HSTRING,
-    tag: HSTRING,
-    group: HSTRING,
-}
+pub(super) const NOTIFICATION_WIDTH: u32 = 352;
 
-impl ActiveToast {
-    pub fn dismiss(self) {
-        use ctalk_client::diagnostics::{self as diag, Event, Level, Module};
-        let hidden = self.notifier.Hide(&self.toast);
-        let removed = ToastNotificationManager::History().and_then(|history| {
-            history.RemoveGroupedTagWithId(&self.tag, &self.group, &self.app_id)
-        });
-        if hidden.is_ok() && removed.is_ok() {
-            diag::note(
-                Level::Debug,
-                Module::App,
-                Event::DesktopNotificationWithdrawn,
-            );
-        } else {
-            diag::note(Level::Warn, Module::App, Event::DesktopNotificationOsFailed);
-        }
-    }
-}
-
-pub(super) fn notify(app: &AppHandle, notice: CommittedNotice, sound: bool) -> Option<ActiveToast> {
-    use ctalk_client::diagnostics::{self as diag, Event, Level, Module};
-    let title = match notice.kind {
-        NoticeKind::Message => "새 메시지",
-        NoticeKind::Mention => "나를 멘션했습니다",
-        NoticeKind::Reply => "내 메시지에 답장했습니다",
-        NoticeKind::Reaction => "내 메시지에 리액션을 달았습니다",
-    };
-    let copy = app.clone();
-    let route = notice.clone();
-    let body = format!("{} · {}", notice.sender, notice.excerpt);
-    // An installed NSIS shortcut supplies the application's Windows identity.
-    let app_id = HSTRING::from(if tauri::is_dev() {
-        r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
-    } else {
-        &app.config().identifier
-    });
-    let show = || -> ::windows::core::Result<Option<ActiveToast>> {
-        let notifier = ToastNotificationManager::CreateToastNotifierWithId(&app_id)?;
-        if notifier.Setting()? != NotificationSetting::Enabled {
-            diag::note(
-                Level::Info,
-                Module::App,
-                Event::DesktopNotificationOsDisabled,
-            );
-            return Ok(None);
-        }
-        let xml = XmlDocument::new()?;
-        xml.LoadXml(if sound {
-            h!(r#"<toast><visual><binding template="ToastGeneric"><text/><text/></binding></visual></toast>"#)
-        } else {
-            h!(r#"<toast><visual><binding template="ToastGeneric"><text/><text/></binding></visual><audio silent="true"/></toast>"#)
-        })?;
-        let text = xml.GetElementsByTagName(h!("text"))?;
-        text.Item(0)?.SetInnerText(&HSTRING::from(title))?;
-        text.Item(1)?.SetInnerText(&HSTRING::from(body))?;
-        let toast = ToastNotification::CreateToastNotification(&xml)?;
-        let tag = HSTRING::from(notice.session_id.simple().to_string());
-        let group = HSTRING::from(notice.room_id.simple().to_string());
-        toast.SetTag(&tag)?;
-        toast.SetGroup(&group)?;
-        toast.Activated(&TypedEventHandler::new(move |_, _| {
-            let app = copy.clone();
-            let route = route.clone();
-            let _ = copy.run_on_main_thread(move || {
-                let state = app.state::<Desktop>();
-                if state
-                    .manager()
-                    .is_ok_and(|manager| manager.accepts_notice(&route))
-                {
-                    let mut updates = state.updates.0.lock().unwrap();
-                    let cleared = route.kind == ctalk_client::NoticeKind::Reaction
-                        && updates.reaction_rooms.remove(&route.room_id).is_some();
-                    updates.open_message = Some(route);
-                    drop(updates);
-                    if cleared {
-                        super::refresh_tray_badge(&app);
-                    }
-                    restore_window(&app);
-                }
-            });
-            Ok(())
-        }))?;
-        toast.Failed(&TypedEventHandler::new(|_, _| {
-            diag::note(Level::Warn, Module::App, Event::DesktopNotificationOsFailed);
-            Ok(())
-        }))?;
-        notifier.Show(&toast)?;
-        diag::note(
-            Level::Info,
-            Module::App,
-            if sound {
-                Event::DesktopNotificationShown
-            } else {
-                Event::SilentDesktopNotificationShown
+pub(super) fn present_notifications(main: &WebviewWindow, popup: &WebviewWindow, count: usize) -> bool {
+    use windows_sys::Win32::{
+        Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST},
+        UI::{
+            HiDpi::GetDpiForWindow,
+            WindowsAndMessaging::{
+                GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
+                SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW, WS_EX_APPWINDOW,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
             },
-        );
-        Ok(Some(ActiveToast {
-            notice,
-            notifier,
-            toast,
-            app_id,
-            tag,
-            group,
-        }))
+        },
     };
-    match show() {
-        Ok(toast) => toast,
-        Err(error) => {
-            diag::note(Level::Warn, Module::App, Event::DesktopNotificationOsFailed);
-            eprintln!("C:Talk Windows toast: {error}");
-            None
+    let (Ok(main), Ok(popup)) = (main.hwnd(), popup.hwnd()) else { return false };
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // The nearest monitor uses the main window's restored bounds when minimized.
+    unsafe {
+        let monitor = MonitorFromWindow(main.0, MONITOR_DEFAULTTONEAREST);
+        if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
+            return false;
         }
+        let dpi = GetDpiForWindow(main.0);
+        let scale = if dpi == 0 { 1.0 } else { f64::from(dpi) / 96.0 };
+        let pixels = |dip: u32| (f64::from(dip) * scale).round() as i32;
+        let bounds = info.rcWork;
+        let margin = pixels(12);
+        let width = pixels(NOTIFICATION_WIDTH).min(bounds.right - bounds.left - margin * 2);
+        let height = pixels(count as u32 * 88 + count.saturating_sub(1) as u32 * 7 + 8)
+            .min(bounds.bottom - bounds.top - margin * 2);
+        if width <= 0 || height <= 0 {
+            return false;
+        }
+        let mut flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW;
+        let previous = GetWindowLongPtrW(popup.0, GWL_EXSTYLE) as u32;
+        let tool_window = (previous | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) & !WS_EX_APPWINDOW;
+        if tool_window != previous {
+            SetWindowLongPtrW(popup.0, GWL_EXSTYLE, tool_window as isize);
+            if GetWindowLongPtrW(popup.0, GWL_EXSTYLE) as u32 != tool_window {
+                return false;
+            }
+            flags |= SWP_FRAMECHANGED;
+        }
+        SetWindowPos(
+            popup.0, HWND_TOPMOST, bounds.right - width - margin, bounds.bottom - height - margin,
+            width, height, flags,
+        ) != 0
     }
+}
+
+pub(super) fn hide_notifications(popup: &WebviewWindow) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+    if let Ok(handle) = popup.hwnd() {
+        unsafe { ShowWindow(handle.0, SW_HIDE) };
+    }
+}
+
+pub(super) fn set_taskbar_attention(window: &WebviewWindow, enabled: bool) -> bool {
+    let icon = enabled.then(|| {
+        let mut pixels = vec![0; 16 * 16 * 4];
+        for y in 0..16 {
+            for x in 0..16 {
+                let radius = (x as f64 - 7.5).hypot(y as f64 - 7.5);
+                if radius <= 7.5 {
+                    let color = if radius <= 6.0 { [245, 158, 11, 255] } else { [113, 63, 18, 255] };
+                    let start = (y * 16 + x) * 4;
+                    pixels[start..start + 4].copy_from_slice(&color);
+                }
+            }
+        }
+        Image::new_owned(pixels, 16, 16)
+    });
+    let overlaid = window.set_overlay_icon(icon).is_ok();
+    let requested = window.request_user_attention(enabled.then_some(UserAttentionType::Informational)).is_ok();
+    overlaid || requested
+}
+
+pub(super) fn notification_sound() {
+    use windows_sys::Win32::{
+        System::Diagnostics::Debug::MessageBeep,
+        UI::WindowsAndMessaging::MB_ICONINFORMATION,
+    };
+    unsafe { MessageBeep(MB_ICONINFORMATION) };
 }

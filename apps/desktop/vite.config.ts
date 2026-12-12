@@ -4,7 +4,7 @@ import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
-  build: { rollupOptions: { input: { main: 'index.html', diagnostics: 'diagnostics.html' } } },
+  build: { rollupOptions: { input: { main: 'index.html', diagnostics: 'diagnostics.html', notifications: 'notifications.html' } } },
   server: { port: 1420, strictPort: true },
   clearScreen: false,
 })

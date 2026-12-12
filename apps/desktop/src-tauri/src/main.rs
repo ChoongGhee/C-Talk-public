@@ -34,6 +34,8 @@ mod connection;
 mod diagnostics;
 mod preferences;
 #[cfg(windows)]
+mod notifications;
+#[cfg(windows)]
 mod updater;
 #[cfg(windows)]
 mod windows;
@@ -62,13 +64,13 @@ enum DesktopUpdate {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct ReactionRoom {
+struct NotificationRoom {
     session_id: Uuid,
     room_id: Uuid,
     membership_id: Uuid,
 }
 
-impl ReactionRoom {
+impl NotificationRoom {
     fn is_current(self, snapshot: &Snapshot) -> bool {
         snapshot.session_id == Some(self.session_id)
             && snapshot.rooms.as_ref().is_none_or(|rooms| {
@@ -86,8 +88,8 @@ struct StreamState {
     exiting: bool,
     unread_session: Option<Uuid>,
     has_unread: bool,
-    reaction_rooms: HashMap<Uuid, ReactionRoom>,
-    viewed_room: Option<ReactionRoom>,
+    reaction_rooms: HashMap<Uuid, NotificationRoom>,
+    viewed_room: Option<NotificationRoom>,
     tray_badged: bool,
     subscriber: Option<(String, Channel<DesktopUpdate>)>,
     open_message: Option<CommittedNotice>,
@@ -959,7 +961,7 @@ fn set_viewed_notification_room(
     }
     let viewed = room_id.zip(snapshot.session_id).and_then(|(room_id, session_id)| {
         let room = snapshot.rooms.as_ref()?.rooms.iter().find(|room| room.room_id == room_id)?;
-        Some(ReactionRoom {
+        Some(NotificationRoom {
             session_id,
             room_id,
             membership_id: room.membership_id,
@@ -983,11 +985,16 @@ fn acknowledge_viewed_reactions(app: &AppHandle, confirmed: bool) {
     }
     let state = app.state::<Desktop>();
     let mut updates = state.updates.0.lock().unwrap();
-    let cleared = updates.viewed_room.is_some_and(|room| {
+    let viewed = updates.viewed_room;
+    let cleared = viewed.is_some_and(|room| {
         updates.reaction_rooms.get(&room.room_id) == Some(&room)
             && updates.reaction_rooms.remove(&room.room_id).is_some()
     });
     drop(updates);
+    #[cfg(windows)]
+    if let Some(room) = viewed {
+        notifications::view_room(app, room.room_id);
+    }
     if cleared {
         refresh_tray_badge(app);
     }
@@ -1011,7 +1018,7 @@ fn start_reaction_badges(manager: Arc<SessionManager>, stream: Arc<Updates>) {
                 let Ok(manager) = state.manager() else { return };
                 let snapshot = manager.snapshot();
                 let Some(user) = snapshot.user.as_ref() else { return };
-                let room = ReactionRoom {
+                let room = NotificationRoom {
                     session_id: notice.session_id,
                     room_id: notice.room_id,
                     membership_id: notice.membership_id,
@@ -1101,84 +1108,6 @@ fn resume(app: &AppHandle) {
     acknowledge_viewed_reactions(app, false);
 }
 
-#[cfg(windows)]
-fn start_windows_notices(manager: Arc<SessionManager>, stream: Arc<Updates>) {
-    use std::{collections::HashMap, time::Duration};
-
-    let mut notices = manager.subscribe_notices();
-    let mut snapshots = manager.subscribe();
-    let shown = Arc::new(Mutex::new(HashMap::<Uuid, windows::ActiveToast>::new()));
-    tauri::async_runtime::spawn(async move {
-        let mut batch = HashMap::new();
-        let mut flush = tokio::time::interval(Duration::from_millis(500));
-        loop {
-            tokio::select! {
-                received = notices.recv() => {
-                    let notice = match received {
-                        Ok(notice) => notice,
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                    };
-                    let state = stream.1.state::<Desktop>();
-                    if !manager.snapshot().user.is_some_and(|user| {
-                        state.preferences.toast_sound(user.user_id, notice.room_id, notice.kind).is_some()
-                    }) {
-                        diag::note(Level::Debug, Module::App, Event::DesktopNotificationSuppressedBySettings);
-                        continue;
-                    }
-                    if stream.1.get_webview_window("main").is_some_and(|window| windows::is_foreground(&window)) {
-                        diag::note(Level::Debug, Module::App, Event::DesktopNotificationSuppressedInForeground);
-                        continue;
-                    }
-                    if batch.is_empty() { flush.reset(); }
-                    batch.insert(notice.room_id, notice);
-                }
-                changed = snapshots.changed() => {
-                    if changed.is_err() { break; }
-                    if shown.lock().unwrap().values().any(|toast| manager.notice_obsolete(&toast.notice)) {
-                        let shown = shown.clone();
-                        let manager = manager.clone();
-                        let _ = stream.1.run_on_main_thread(move || {
-                            let mut shown = shown.lock().unwrap();
-                            let obsolete: Vec<_> = shown.iter().filter_map(|(room, toast)|
-                                manager.notice_obsolete(&toast.notice).then_some(*room)).collect();
-                            for room in obsolete {
-                                if let Some(toast) = shown.remove(&room) { toast.dismiss(); }
-                            }
-                        });
-                    }
-                }
-                _ = flush.tick(), if !batch.is_empty() => {
-                    let batch = std::mem::take(&mut batch);
-                    let shown = shown.clone();
-                    let app = stream.1.clone();
-                    let _ = stream.1.run_on_main_thread(move || {
-                        let state = app.state::<Desktop>();
-                        let Ok(manager) = state.manager() else { return };
-                        let Some(user) = manager.snapshot().user else { return };
-                        for (room, notice) in batch {
-                            if !manager.accepts_notice(&notice) || manager.notice_obsolete(&notice) {
-                                diag::note(Level::Debug, Module::App, Event::DesktopNotificationObsolete);
-                                continue;
-                            }
-                            let Some(sound) = state.preferences.toast_sound(user.user_id, room, notice.kind) else {
-                                diag::note(Level::Debug, Module::App, Event::DesktopNotificationSuppressedBySettings);
-                                continue;
-                            };
-                            if let Some(prior) = shown.lock().unwrap().remove(&room) { prior.dismiss(); }
-                            if let Some(toast) = windows::notify(&app, notice, sound) {
-                                let mut shown = shown.lock().unwrap();
-                                if manager.notice_obsolete(&toast.notice) { toast.dismiss(); }
-                                else { shown.insert(room, toast); }
-                            }
-                        }
-                    });
-                }
-            }
-        }
-    });
-}
-
 #[cfg(not(windows))]
 mod windows {
     pub const STARTUP_FLAG: &str = "--autostart";
@@ -1220,7 +1149,8 @@ fn main() {
     #[cfg(windows)]
     let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(updater::PendingUpdate::default());
+        .manage(updater::PendingUpdate::default())
+        .manage(notifications::Notifications::default());
     builder
         .plugin(tauri_plugin_notification::init())
         .manage(attachments::media::Media::default())
@@ -1257,7 +1187,6 @@ fn main() {
                 start_reaction_badges(manager.clone(), updates.clone());
                 #[cfg(windows)]
                 {
-                    start_windows_notices(manager.clone(), updates.clone());
                     windows::start_presence_monitor(manager);
                     match windows::ResumeRegistration::subscribe(manager) {
                         Ok(registration) => {
@@ -1336,7 +1265,12 @@ fn main() {
             app.state::<Desktop>().updates.0.lock().unwrap().hidden = start_hidden;
             window.title(&title).visible(!start_hidden).build()?;
             #[cfg(windows)]
-            updater::start(app.handle());
+            {
+                if let Some(Ok(manager)) = &app.state::<Desktop>().network {
+                    notifications::start(app.handle(), manager.clone());
+                }
+                updater::start(app.handle());
+            }
             diag::note(Level::Info, Module::App, Event::WindowCreated);
             if start_hidden {
                 diag::note(Level::Info, Module::App, Event::WindowHidden);
@@ -1350,6 +1284,10 @@ fn main() {
         })
         .on_window_event(|window, event| {
             if window.label() != "main" {
+                #[cfg(windows)]
+                if window.label() == notifications::LABEL && matches!(event, WindowEvent::Destroyed) {
+                    notifications::window_closed(window.app_handle());
+                }
                 return;
             }
             let state = window.state::<Desktop>();
@@ -1362,6 +1300,8 @@ fn main() {
                     {
                         state.updates.0.lock().unwrap().hidden = true;
                         diag::note(Level::Info, Module::App, Event::WindowHidden);
+                        #[cfg(windows)]
+                        notifications::clear_taskbar(window.app_handle());
                     } else {
                         exit_app(window.app_handle());
                     }
@@ -1375,7 +1315,10 @@ fn main() {
                     if *focused && window.is_visible().unwrap_or(false) && !minimized {
                         resume(window.app_handle());
                         #[cfg(windows)]
-                        updater::check_on_focus(window.app_handle());
+                        {
+                            notifications::clear_taskbar(window.app_handle());
+                            updater::check_on_focus(window.app_handle());
+                        }
                     }
                 }
                 WindowEvent::Resized(_) if window.is_minimized().unwrap_or(false) => {
@@ -1425,6 +1368,14 @@ fn main() {
             windows::windows_autostart,
             preferences::desktop_settings,
             set_viewed_notification_room,
+            #[cfg(windows)]
+            notifications::notification_subscribe,
+            #[cfg(windows)]
+            notifications::notification_painted,
+            #[cfg(windows)]
+            notifications::notification_activate,
+            #[cfg(windows)]
+            notifications::notification_dismiss,
             preferences::room_list_preferences,
             open_message_link,
             current_client_version,

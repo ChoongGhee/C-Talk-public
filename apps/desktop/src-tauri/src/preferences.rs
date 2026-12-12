@@ -296,6 +296,8 @@ pub(super) fn desktop_settings(
     }
     if options_changed || room_change.is_some() {
         refresh_tray_badge(&app);
+        #[cfg(windows)]
+        crate::notifications::refresh(&app);
     }
     let saved = state.preferences.saved.lock().unwrap();
     Ok(SettingsView {
