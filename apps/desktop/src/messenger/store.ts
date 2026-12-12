@@ -89,7 +89,7 @@ type Store = {
   selectPeer: (member: DirectoryMember, cachedRoomId?: string) => Promise<void>
   draftDirect: (peerId: string, text: string) => void
   sendDirect: (peerId: string) => Promise<void>
-  addAttachments: (key: string, files: AttachmentSource[], fromClipboard?: boolean) => void
+  addAttachments: (key: string, files: AttachmentSource[], fromClipboard?: boolean) => string | undefined
   removeAttachment: (key: string, id: string) => void
   sendAttachments: (key: string, roomId: string, text: string) => Promise<void>
   sendGif: (key: string, roomId: string, name?: string) => Promise<void>
@@ -553,6 +553,7 @@ export const useChat = create<Store>((set, get) => ({
     const files = [...previous.files]
     const added = new Set<AttachmentSource>()
     for (const file of incoming) {
+      if (added.has(file)) continue
       const gif = isGif(file)
       const name = file.name.trim() || (gif ? 'clipboard.gif' : 'clipboard.png')
       if (file.size > maxAttachmentSize || new TextEncoder().encode(name).length > 255) {
@@ -563,8 +564,9 @@ export const useChat = create<Store>((set, get) => ({
       files.push({ id: crypto.randomUUID(), file, name, progress: 0, pastedGif: fromClipboard && gif })
       added.add(file)
     }
-    setAttachments(key, { ...previous, files, error })
+    if (added.size) setAttachments(key, { ...previous, files })
     releaseSelectedAttachments(incoming.filter((file) => !added.has(file)))
+    return error || undefined
   },
   removeAttachment(key, id) {
     const draft = get().attachmentDrafts[key]
@@ -572,7 +574,7 @@ export const useChat = create<Store>((set, get) => ({
     const removed = draft.files.find((file) => file.id === id)
     if (removed) releaseSelectedAttachments([removed.file])
     const files = draft.files.filter((file) => file.id !== id)
-    setAttachments(key, files.length ? { ...draft, files, error: undefined } : undefined)
+    setAttachments(key, files.length ? { ...draft, files } : undefined)
     if (draft.roomId) void discardAttachment(draft.roomId, id).catch(() => {})
   },
   async sendAttachments(key, roomId, text) {

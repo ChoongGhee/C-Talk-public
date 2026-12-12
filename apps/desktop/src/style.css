@@ -2879,3 +2879,30 @@ mark.search-match {
 .announcement-comments .native-dialog {
   min-width: 0;
 }
+
+[data-attachment-drop] {
+  position: relative;
+}
+[data-attachment-dragging]::after {
+  content: '파일을 놓아 첨부';
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--accent);
+  border-radius: 8px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--bg) 92%, var(--accent));
+  font-weight: 600;
+  pointer-events: none;
+}
+.attachment-validation {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.attachment-validation p {
+  margin: 0;
+}

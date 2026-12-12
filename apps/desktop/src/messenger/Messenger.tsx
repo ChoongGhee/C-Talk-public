@@ -100,6 +100,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
   const [leaving, setLeaving] = useState<{ roomId: string; trigger: HTMLElement } | null>(null)
   const leavingRoom = native && leaving ? rooms.find((item) => item.id === leaving.roomId && item.kind === 'group') : undefined
   const roomAttempts = useRef(new Map<string, TrackedCommand>())
+  const conversation = useRef<HTMLElement>(null)
   const toolElement = useRef<HTMLElement>(null)
   const toolTrigger = useRef<HTMLElement | null>(null)
   const [pendingRoom, setPendingRoom] = useState<string | null>(null)
@@ -367,7 +368,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
           }
         }}
       />
-      <section className="conversation" inert={settingsOpen}>
+      <section className="conversation" ref={conversation} inert={settingsOpen}>
         {notice && (
           <aside
             className="local-notice"
@@ -460,7 +461,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
           </p>
         )}
         <div className={'room-body' + (activeTool ? ' has-tool' : '')}>
-          <div className="room-history">
+          <div className="room-history" data-attachment-drop={room ? '' : undefined}>
             {room ? <Timeline key={generation} tool={activeTool} profiles={profiles} onProfile={setProfileId} onAnnounce={announceMessage} /> : roomId ? (
               <p className="empty timeline-empty timeline" role="status">대화방을 동기화하는 중입니다.</p>
             ) : peer ? (
@@ -512,7 +513,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
                   close={() => closeRoomTool(false)} />}
           </RoomPanel>}
         </div>
-        {composerKey && <Composer key={composerKey} room={room} onSearch={openRoomSearch} directory={directory}
+        {composerKey && <Composer key={composerKey} conversation={conversation} room={room} onSearch={openRoomSearch} directory={directory}
           onCommandResponse={(content) => setCommandResponse({ conversation: composerKey, content })} />}
       </section>
       {settingsOpen && <SettingsView user={user} native={native} roomId={room?.selfChat ? undefined : room?.id} close={returnToChat}

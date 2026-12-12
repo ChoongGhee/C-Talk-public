@@ -1,5 +1,5 @@
 import { hasWindowsPicker, pickWebFiles } from './filePicker'
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import {
   AtSign,
@@ -18,9 +18,10 @@ import { EmojiPalette } from './reactions'
 import { PickerPopover } from './PickerPopover'
 import { useCustomEmoji, type CustomContentKind } from './customEmoji'
 import { noMentions, useChat } from './store'
+import { useAttachmentDrop } from './useAttachmentDrop'
 import { AttachmentDraftList } from './Attachments'
 import {
-  attachmentLimit, chooseAttachmentFiles, clipboardImages, isGif, nativeClipboardGif, releaseSelectedAttachments,
+  attachmentLimit, chooseAttachmentFiles, type AttachmentSource, clipboardImages, isGif, nativeClipboardGif, releaseSelectedAttachments,
 } from './attachmentTransfer'
 
 type TextSelection = { start: number; end: number; direction: 'forward' | 'backward' | 'none' }
@@ -32,7 +33,8 @@ type SlashCommand = {
   run?: () => void
 }
 
-export function Composer({ room, onSearch, onCommandResponse, directory }: {
+export function Composer({ conversation, room, onSearch, onCommandResponse, directory }: {
+  conversation: RefObject<HTMLElement | null>
   room?: Room
   onSearch?: () => void
   onCommandResponse: (content: ReactNode) => void
@@ -80,6 +82,12 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
   const pickerAnchor = picker?.mode === 'gif' ? gifButton.current : emojiButton.current
   const [poll, setPoll] = useState<{ commandText?: string } | null>(null)
   const [error, setError] = useState('')
+  const [validation, setValidation] = useState<{ message: string }>()
+  useEffect(() => {
+    if (!validation) return
+    const timer = window.setTimeout(() => setValidation(undefined), 6000)
+    return () => window.clearTimeout(timer)
+  }, [validation])
   const [caret, setCaret] = useState(text.length)
   const [dismissed, setDismissed] = useState(false)
   const [candidate, setCandidate] = useState<number | null>(null)
@@ -245,8 +253,17 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
   const canSendGif = canAttach && !gif?.sending && !direct?.sending
   const retrying = (!attachments?.sending && (attachments?.attempt || (hasAttachments && attachments?.error)))
     || (direct?.attempt && !direct.sending)
-  function attach(files: File[], fromClipboard = false) {
-    if (canAttach) useChat.getState().addAttachments(attachmentKey, files, fromClipboard)
+  const addFiles = useCallback((files: AttachmentSource[], fromClipboard = false) => {
+    if (!files.length) return
+    const message = useChat.getState().addAttachments(attachmentKey, files, fromClipboard)
+    setValidation(message ? { message } : undefined)
+  }, [attachmentKey])
+  const generation = useChat((state) => state.generation)
+  useAttachmentDrop(conversation, canAttach && !choosing && !direct?.sending && !gif?.sending, generation, addFiles)
+
+  function sameDestination(before: ReturnType<typeof useChat.getState>) {
+    const after = useChat.getState()
+    return after.user?.id === before.user?.id && after.generation === before.generation
   }
 
   async function chooseFiles() {
@@ -254,22 +271,18 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
     trace('attachment_picker')
     const limit = attachmentLimit - (attachments?.files.length ?? 0)
     if (!limit) {
-      setError('메시지에 파일을 최대 10개 첨부할 수 있습니다.')
+      setValidation({ message: '메시지에 파일을 최대 10개 첨부할 수 있습니다.' })
       return
     }
     const before = useChat.getState()
     setChoosing(true)
-    setError('')
+    setValidation(undefined)
     try {
       const files = await (hasWindowsPicker ? chooseAttachmentFiles(limit) : pickWebFiles('', true))
-      const after = useChat.getState()
-      if (after.user?.id !== before.user?.id || after.generation !== before.generation) {
-        releaseSelectedAttachments(files)
-      } else {
-        after.addAttachments(attachmentKey, files)
-      }
+      if (sameDestination(before)) addFiles(files)
+      else releaseSelectedAttachments(files)
     } catch (cause) {
-      setError(errorMessage(cause))
+      if (sameDestination(before)) setValidation({ message: errorMessage(cause) })
     } finally {
       setChoosing(false)
     }
@@ -294,16 +307,13 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
             : attachments?.error || direct?.error || error}
         </p>
       )}
-      <div className="composer" onDragOver={(event) => {
-        if (event.dataTransfer.types.includes('Files')) {
-          event.preventDefault()
-          event.dataTransfer.dropEffect = canAttach ? 'copy' : 'none'
-        }
-      }} onDrop={(event) => {
-        if (!event.dataTransfer.files.length) return
-        event.preventDefault()
-        attach(Array.from(event.dataTransfer.files))
-      }}>
+      {validation && <div className="attachment-validation">
+        <p className="error" role="alert">{validation.message}</p>
+        <button type="button" className="icon" aria-label="첨부 안내 닫기" onClick={() => setValidation(undefined)}>
+          <X size={15} />
+        </button>
+      </div>}
+      <div className="composer" data-attachment-drop="">
         {replyTo && (
           <div className="reply-preview">
             <Reply size={15} />
@@ -405,13 +415,14 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
             if (!images.length && !tryNative) return
             event.preventDefault()
             if (!tryNative) {
-              attach(images, true)
+              addFiles(images, true)
               return
             }
             const field = event.currentTarget
+            const before = useChat.getState()
             void nativeClipboardGif().then((gif) => {
-              if (field === input.current && field.dataset.clipboardImages !== undefined) {
-                attach(gif ? [gif] : images, true)
+              if (sameDestination(before) && field === input.current && field.dataset.clipboardImages !== undefined) {
+                addFiles(gif ? [gif] : images, true)
               }
             })
           }}
