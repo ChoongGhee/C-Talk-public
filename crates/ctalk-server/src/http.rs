@@ -134,6 +134,7 @@ pub fn router(state: auth::State) -> Router {
         .route(DIRECT_ROOM_PATH, get(rooms::direct))
         .route(DIRECTORY_PATH, get(directory::snapshot))
         .route(PROFILE_AVATAR_PATH, put(directory::set_avatar))
+        .merge(crate::profile_images::router())
         .merge(attachments::emoji::router(ctalk_protocol::CustomContentKind::Emoji))
         .merge(attachments::emoji::router(ctalk_protocol::CustomContentKind::Gif))
         .route("/api/v1/directory/members", get(directory::members))

@@ -70,6 +70,7 @@ export function Modal({
       aria-label={title}
       onCancel={(e) => {
         e.preventDefault()
+        e.stopPropagation()
         close()
       }}
       onClick={(e) => {

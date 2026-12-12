@@ -41,7 +41,6 @@ function AttachmentViewer({ media, cache, close }: { media: Media; cache: Previe
   const [src, setSrc] = useState('')
   const [received, setReceived] = useState(0)
   const [error, setError] = useState('')
-  const [actual, setActual] = useState(false)
   useLayoutEffect(() => {
     if (media.cached) {
       const release = cache.retain(media.reference, media.cached)
@@ -71,12 +70,17 @@ function AttachmentViewer({ media, cache, close }: { media: Media; cache: Previe
       </div>
       : media.video ? <video aria-label={media.name} src={src} controls autoPlay playsInline
         onError={() => setError(previewError)} />
-      : <>
-        <div className={'image-viewer-content' + (actual ? ' actual' : '')} tabIndex={actual ? 0 : undefined}>
-          <img src={src} alt={media.name} onError={() => setError(previewError)} />
-        </div>
-        <button type="button" className="secondary image-size" aria-pressed={actual}
-          onClick={() => setActual(!actual)}>{actual ? '화면에 맞추기' : '원본 크기'}</button>
-      </>}
+      : <ImageViewerContent src={src} title={media.name} onError={() => setError(previewError)} />}
   </Modal>
+}
+
+export function ImageViewerContent({ src, title, onError }: { src: string; title: string; onError: () => void }) {
+  const [actual, setActual] = useState(false)
+  return <>
+    <div className={'image-viewer-content' + (actual ? ' actual' : '')} tabIndex={actual ? 0 : undefined}>
+      <img src={src} alt={title} onError={onError} />
+    </div>
+    <button type="button" className="secondary image-size" aria-pressed={actual}
+      onClick={() => setActual(!actual)}>{actual ? '화면에 맞추기' : '원본 크기'}</button>
+  </>
 }

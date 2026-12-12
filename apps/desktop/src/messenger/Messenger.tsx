@@ -1,3 +1,4 @@
+import { ProfileImageButton } from './ProfileImage'
 import { invoke } from '@tauri-apps/api/core'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
@@ -384,7 +385,10 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
         {composerKey && (
           <header className="room-head">
             {memberId ? <Avatar member={{ id: memberId, name: memberId === user?.id ? user.name : roomTitle }} presence={native} />
-              : room && <RoomIcon room={room} />}
+              : group?.cover?.jpeg
+                ? <ProfileImageButton key={group.id} id={group.id} room thumbnail={group.cover.jpeg}
+                    title={group.name + ' 대표 이미지'}><RoomIcon room={group} /></ProfileImageButton>
+                : room && <RoomIcon room={room} />}
             <div className="head-titles">
               <h2>{roomTitle}</h2>
               <p>{room?.description ?? (peer ? '개인 대화' : '')}

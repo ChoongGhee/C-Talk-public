@@ -231,7 +231,7 @@ fn decodable_canvas(media: &str, bytes: &[u8]) -> bool {
         .is_some_and(|pixels| (1..=MAX_CANVAS_PIXELS).contains(&pixels))
 }
 
-fn dimensions(media: &str, bytes: &[u8]) -> Option<(u32, u32)> {
+pub(crate) fn dimensions(media: &str, bytes: &[u8]) -> Option<(u32, u32)> {
     let be32 = |offset| {
         Some(u32::from_be_bytes(
             bytes.get(offset..offset + 4)?.try_into().ok()?,

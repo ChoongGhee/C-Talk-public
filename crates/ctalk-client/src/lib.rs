@@ -409,10 +409,64 @@ impl SessionManager {
             .clone()
             .ok_or(ClientError::Network)?;
         self.api.set_avatar(&session.session_token, avatar).await?;
+        self.refresh_avatar(session.session_id, &session.session_token, &cache).await
+    }
+
+    pub async fn save_avatar_original(
+        &self, thumbnail: String, original: Vec<u8>,
+    ) -> Result<bool, ClientError> {
+        let session = self.ready_session(false).await?;
+        let cache = self.cache.read().unwrap().clone().ok_or(ClientError::Network)?;
+        let saved = match self.api.save_avatar_original(&session.session_token, &thumbnail, original).await {
+            Ok(()) => true,
+            Err(ClientError::Remote(ErrorCode::NotFound)) => {
+                self.finish_session(session.session_id, ())?;
+                self.api.set_avatar(&session.session_token, Some(thumbnail)).await?;
+                false
+            }
+            Err(error) => return Err(error),
+        };
+        self.refresh_avatar(session.session_id, &session.session_token, &cache).await?;
+        Ok(saved)
+    }
+
+    pub async fn save_cover_original(
+        &self, room: Uuid, command_id: Uuid, thumbnail: String, original: Vec<u8>, retry: bool,
+    ) -> Result<Option<CommandReceipt>, ClientError> {
+        let session = self.ready_session(false).await?;
+        if retry {
+            match self.api.lookup(&session.session_token, command_id).await? {
+                CommandLookup::Committed { receipt } | CommandLookup::Rejected { receipt } => {
+                    return self.finish_session(session.session_id, Some(receipt));
+                }
+                CommandLookup::NotFound => {}
+            }
+        }
+        let result = self.api.save_cover_original(&session.session_token, room, command_id, &thumbnail, original).await;
         self.finish_session(session.session_id, ())?;
-        let _ =
-            sync::refresh_directory(&self.api, &session.session_token, &cache, &self.state).await;
-        self.finish_session(session.session_id, ())
+        match result {
+            Ok(receipt) => Ok(Some(receipt)),
+            Err(ClientError::Remote(ErrorCode::NotFound)) => self.tracked_command(Command {
+                command_id,
+                room_id: Some(room),
+                body: CommandBody::RoomCoverSet { jpeg: Some(thumbnail) },
+            }, retry).await,
+            Err(error) => Err(error),
+        }
+    }
+
+    pub async fn profile_image(&self, id: Uuid, room: bool) -> Result<(String, Vec<u8>), ClientError> {
+        let session = self.ready_session(false).await?;
+        let image = self.api.profile_image(&session.session_token, id, room).await?;
+        self.finish_session(session.session_id, image)
+    }
+
+    async fn refresh_avatar(
+        &self, session_id: Uuid, token: &str, cache: &storage::Cache,
+    ) -> Result<(), ClientError> {
+        self.finish_session(session_id, ())?;
+        let _ = sync::refresh_directory(&self.api, token, cache, &self.state).await;
+        self.finish_session(session_id, ())
     }
 
     pub async fn upload_attachment(

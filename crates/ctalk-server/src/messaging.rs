@@ -46,13 +46,28 @@ pub async fn submit(
     token_digest: &[u8],
     command: Command,
 ) -> Result<(CommandReceipt, Option<Delivery>), ApiError> {
+    submit_with_cover(state, token_digest, command, None).await
+}
+
+pub(crate) async fn submit_with_cover(
+    state: &auth::State,
+    token_digest: &[u8],
+    command: Command,
+    original: Option<&[u8]>,
+) -> Result<(CommandReceipt, Option<Delivery>), ApiError> {
     use CommandBody::*;
     let without_room = matches!(command.body, RoomCreate { .. } | DirectMessageCreate { .. });
     if command.command_id.get_version_num() != 4 || command.room_id.is_none() != without_room {
         return Err(ApiError(Code::InvalidRequest));
     }
     let bytes = serde_json::to_vec(&command).map_err(|_| ApiError(Code::InvalidRequest))?;
-    let digest = Sha256::digest(bytes).to_vec();
+    let mut digest = Sha256::new();
+    digest.update(bytes);
+    if let Some(original) = original {
+        digest.update([0]);
+        digest.update(original);
+    }
+    let digest = digest.finalize().to_vec();
     let mut tx = state.pool.begin().await?;
     let peer = match &command.body {
         DirectMessageCreate { peer_user_id, .. } => Some(*peer_user_id),
@@ -108,7 +123,7 @@ pub async fn submit(
     let applied = if state.attachments.is_none() && uses_storage {
         Err(ApiError(Code::UnsupportedCommand))
     } else {
-        apply(&mut save, actor, &command.body, room.zip(member), &mut result).await
+        apply(&mut save, actor, &command.body, room.zip(member), &mut result, original).await
     };
     let delivery = match applied {
         Ok(delivery) => {
@@ -139,6 +154,7 @@ async fn apply(
     body: &CommandBody,
     context: Option<(rooms::Room, (Uuid, bool))>,
     result: &mut CommandReceipt,
+    original: Option<&[u8]>,
 ) -> Result<Option<Delivery>, ApiError> {
     use CommandBody::*;
     let mut events = Vec::new();
@@ -195,7 +211,7 @@ async fn apply(
                 vec![],
             ),
             RoomCoverSet { jpeg } => (
-                rooms::set_cover(db, &room, owner, jpeg.as_deref()).await?,
+                rooms::set_cover(db, &room, owner, jpeg.as_deref(), original).await?,
                 vec![],
             ),
             RoomLeave {} => (

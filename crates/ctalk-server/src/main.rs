@@ -3,6 +3,7 @@ mod attachments;
 mod auth;
 mod diagnostics;
 mod directory;
+mod profile_images;
 mod history;
 mod history_archive;
 mod http;

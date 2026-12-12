@@ -6,6 +6,7 @@ import { DiagnosticsButton, IconButton } from '../ui'
 import { Avatar, AvatarPhotos, avatarThumbnail } from './Avatar'
 import { errorMessage, type Member } from './bridge'
 import { DesktopSettings } from './DesktopSettings'
+import { ProfileImageButton } from './ProfileImage'
 import { QuickReactionsSettings } from './reactions'
 
 function AvatarSettings({ user, online }: { user: Member; online: boolean }) {
@@ -18,9 +19,17 @@ function AvatarSettings({ user, online }: { user: Member; online: boolean }) {
     try {
       const file = remove ? null : await pickMessengerFile('profile')
       if (file === undefined) return
-      const avatarJpeg = file ? await avatarThumbnail(file) : null
-      await invoke('native_set_avatar', { avatarJpeg })
-      setFeedback({ text: file ? '프로필 사진을 저장했습니다.' : '기본 아이콘으로 변경했습니다.' })
+      if (file) {
+        const thumbnail = await avatarThumbnail(file)
+        const savedOriginal = await invoke<boolean>('save_avatar_original', await file.arrayBuffer(), {
+          headers: { 'x-ctalk-thumbnail': thumbnail },
+        })
+        setFeedback({ text: savedOriginal ? '프로필 사진을 저장했습니다.'
+          : '프로필 사진을 저장했습니다. 원본을 저장하려면 서버 업데이트가 필요합니다.' })
+      } else {
+        await invoke('native_set_avatar', { avatarJpeg: null })
+        setFeedback({ text: '기본 아이콘으로 변경했습니다.' })
+      }
     } catch (cause) {
       const code = (cause as { code?: string } | undefined)?.code
       setFeedback({ error: true, text: code === 'not_found'
@@ -35,6 +44,8 @@ function AvatarSettings({ user, online }: { user: Member; online: boolean }) {
     </button>
     {photo && <button type="button" className="secondary" disabled={busy || !online}
       onClick={() => void save(true)}>기본 아이콘으로 변경</button>}
+    {photo && <ProfileImageButton id={user.id} thumbnail={photo} title="내 프로필 사진" />}
+    <small className="muted">등록한 원본 사진은 로그인한 멤버가 볼 수 있습니다.</small>
     {feedback && <p className={feedback.error ? 'error' : 'muted'} role={feedback.error ? 'alert' : 'status'}>{feedback.text}</p>}
   </div>
 }
@@ -116,7 +127,7 @@ export function SettingsView({ user, native, roomId, close, importHistory, onlin
 
   return (
     <section className="settings-view" aria-labelledby="settings-title" onKeyDown={(event) => {
-      if (event.key === 'Escape' && !event.defaultPrevented) {
+      if (event.key === 'Escape' && !event.defaultPrevented && !(event.target as HTMLElement).closest('dialog')) {
         event.preventDefault()
         close()
       }

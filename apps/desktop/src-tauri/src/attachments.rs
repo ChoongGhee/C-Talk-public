@@ -205,6 +205,62 @@ fn clipboard_gif_preserves_the_stream_without_allocation_padding() {
     assert_eq!(gif_stream(&gif[..gif.len() - 1]), None);
 }
 
+fn profile_error(error: ClientError) -> IpcError {
+    let (code, message) = match error.code() {
+        ErrorCode::InvalidRequest => ("invalid_input", "프로필 이미지의 형식과 해상도를 확인하세요."),
+        ErrorCode::PayloadTooLarge => ("payload_too_large", "프로필 원본은 10 MiB 이하여야 합니다."),
+        ErrorCode::CommandIdConflict => ("command_id_conflict", "이미 처리된 요청입니다. 이미지를 다시 선택하세요."),
+        _ => return error.into(),
+    };
+    IpcError { code, message: message.into() }
+}
+
+fn profile_upload<'a>(request: &'a Request<'_>) -> CommandResult<(String, Vec<u8>)> {
+    let thumbnail = request.headers().get("x-ctalk-thumbnail").and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty() && value.len() <= ctalk_protocol::AVATAR_BASE64_LIMIT)
+        .ok_or_else(invalid)?.to_owned();
+    match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes)
+            if !bytes.is_empty() && bytes.len() <= ctalk_protocol::PROFILE_IMAGE_MAX_BYTES =>
+        {
+            Ok((thumbnail, bytes.clone()))
+        }
+        _ => Err(invalid()),
+    }
+}
+
+#[tauri::command]
+pub(super) async fn save_avatar_original(
+    window: WebviewWindow, state: State<'_, Desktop>, request: Request<'_>,
+) -> CommandResult<bool> {
+    main_window(&window)?;
+    let (thumbnail, bytes) = profile_upload(&request)?;
+    state.manager()?.save_avatar_original(thumbnail, bytes).await.map_err(profile_error)
+}
+
+#[tauri::command]
+pub(super) async fn save_cover_original(
+    window: WebviewWindow, state: State<'_, Desktop>, request: Request<'_>,
+) -> CommandResult<Option<ctalk_protocol::CommandReceipt>> {
+    main_window(&window)?;
+    let uuid = |header: &str| request.headers().get(header).and_then(|value| value.to_str().ok())
+        .and_then(|value| Uuid::parse_str(value).ok()).ok_or_else(invalid);
+    let room = uuid("x-ctalk-room")?;
+    let command = uuid("x-ctalk-command")?;
+    let retry = request.headers().get("x-ctalk-retry").is_some_and(|value| value == "1");
+    let (thumbnail, bytes) = profile_upload(&request)?;
+    state.manager()?.save_cover_original(room, command, thumbnail, bytes, retry).await.map_err(profile_error)
+}
+
+#[tauri::command]
+pub(super) async fn profile_image(
+    window: WebviewWindow, state: State<'_, Desktop>, id: Uuid, room: bool,
+) -> CommandResult<Response> {
+    main_window(&window)?;
+    let (media, bytes) = state.manager()?.profile_image(id, room).await?;
+    Ok(Response::new([media.as_bytes(), b"\0", &bytes].concat()))
+}
+
 #[tauri::command]
 pub(super) async fn custom_emoji(
     window: WebviewWindow,

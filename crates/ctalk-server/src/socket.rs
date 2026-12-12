@@ -243,7 +243,7 @@ impl Registry {
         }
     }
 
-    fn publish(
+    pub(crate) fn publish(
         &self,
         sender: Uuid,
         receipt: ctalk_protocol::CommandReceipt,

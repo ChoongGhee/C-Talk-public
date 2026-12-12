@@ -12,6 +12,9 @@ export async function avatarThumbnail(file: File, label = '프로필 사진') {
   }
   const bitmap = await createImageBitmap(file).catch(() => { throw new Error('이미지 파일을 읽을 수 없습니다.') })
   try {
+    if (bitmap.width * bitmap.height > 24 * 1024 * 1024) {
+      throw new Error('사진의 해상도는 약 2,500만 화소 이하여야 합니다.')
+    }
     const canvas = document.createElement('canvas')
     const size = 96
     canvas.width = canvas.height = size

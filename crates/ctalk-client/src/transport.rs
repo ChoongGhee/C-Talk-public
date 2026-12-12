@@ -602,6 +602,47 @@ impl ServerApiClient {
         json(self.http.get(url).bearer_auth(token)).await
     }
 
+    pub(crate) async fn save_avatar_original(
+        &self, token: &str, thumbnail: &str, original: Vec<u8>,
+    ) -> Result<(), ClientError> {
+        response(self.profile_upload(token, ctalk_protocol::PROFILE_AVATAR_UPLOAD_PATH, thumbnail, original)).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn save_cover_original(
+        &self, token: &str, room: Uuid, command: Uuid, thumbnail: &str, original: Vec<u8>,
+    ) -> Result<ctalk_protocol::CommandReceipt, ClientError> {
+        let path = format!("/api/v1/rooms/{room}/cover/original/{command}");
+        json(self.profile_upload(token, &path, thumbnail, original)).await
+    }
+
+    fn profile_upload(&self, token: &str, path: &str, thumbnail: &str, original: Vec<u8>) -> RequestBuilder {
+        let body = [thumbnail.as_bytes(), b"\n", &original].concat();
+        self.http.put(self.url(path)).bearer_auth(token).body(body).timeout(Duration::from_secs(30))
+    }
+
+    pub(crate) async fn profile_image(
+        &self, token: &str, id: Uuid, room: bool,
+    ) -> Result<(String, Vec<u8>), ClientError> {
+        let path = if room {
+            format!("/api/v1/rooms/{id}/cover/original")
+        } else {
+            format!("/api/v1/directory/members/{id}/avatar/original")
+        };
+        let mut response = response(self.http.get(self.url(&path)).bearer_auth(token)).await?.response;
+        let media = response.headers().get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok())
+            .filter(|media| matches!(*media, "image/jpeg" | "image/png" | "image/webp"))
+            .ok_or(ClientError::Protocol)?.to_owned();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| ClientError::Network)? {
+            if bytes.len() + chunk.len() > ctalk_protocol::PROFILE_IMAGE_MAX_BYTES {
+                return Err(ClientError::Protocol);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok((media, bytes))
+    }
+
     pub(crate) async fn set_avatar(
         &self,
         token: &str,
@@ -940,7 +981,8 @@ fn diagnostic_route(path: &str) -> Route {
         INITIAL_PASSWORD_PATH => Route::Password,
         SESSION_PATH => Route::Session,
         DIRECTORY_PATH => Route::Directory,
-        ctalk_protocol::PROFILE_AVATAR_PATH => Route::ProfileAvatar,
+        ctalk_protocol::PROFILE_AVATAR_PATH | ctalk_protocol::PROFILE_AVATAR_UPLOAD_PATH => Route::ProfileAvatar,
+        path if path.ends_with("/avatar/original") || path.contains("/cover/original") => Route::ProfileAvatar,
         ROOMS_PATH => Route::Rooms,
         DIRECT_ROOM_PATH => Route::Direct,
         SYNC_PATH => Route::Sync,

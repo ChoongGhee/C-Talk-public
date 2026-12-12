@@ -2833,3 +2833,12 @@ mark.search-match {
   .admin-directory { grid-template-columns: minmax(112px, 145px) minmax(0, 1fr); gap: 10px; }
   .admin-directory-toolbar h2 { flex-basis: 100%; }
 }
+
+.profile-image-trigger {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  background: transparent;
+  border: 0;
+  padding: 0;
+}

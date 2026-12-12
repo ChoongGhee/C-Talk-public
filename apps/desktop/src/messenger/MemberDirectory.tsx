@@ -1,3 +1,4 @@
+import { ProfileImageButton } from './ProfileImage'
 import { memo, useMemo, useState, type KeyboardEvent, type MouseEvent, type RefObject } from 'react'
 import { ChevronDown, ChevronRight, Info, MessageCircle } from 'lucide-react'
 import { ContextMenu, MenuItem, useContextMenu } from '../ContextMenu'
@@ -186,6 +187,8 @@ export function MemberProfileDialog({ member: profile, directory, selfId, onSele
       {profile.profile.email && <><dt>이메일</dt><dd>{profile.profile.email}</dd></>}
       {profile.profile.bio && <><dt>소개</dt><dd>{profile.profile.bio}</dd></>}
     </dl>
+    {profile.avatarJpeg && <ProfileImageButton key={profile.userId} id={profile.userId}
+      thumbnail={profile.avatarJpeg} title={profile.displayName + ' 프로필 사진'} />}
     {profile.userId === selfId && <button type="button" className="primary" onClick={() => {
       close()
       onSelect(profile)

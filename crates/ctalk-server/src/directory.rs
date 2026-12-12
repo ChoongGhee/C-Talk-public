@@ -121,19 +121,35 @@ pub async fn set_avatar(
     let mut tx = state.pool.begin().await?;
     let user = auth::authenticate(&mut tx, &digest).await?;
     let avatar = json_input(body)?;
-    if let Some(encoded) = avatar.as_deref() {
+    update_avatar(&mut tx, user.user_id, avatar.as_deref(), None).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn update_avatar(
+    db: &mut PgConnection,
+    user: Uuid,
+    avatar: Option<&str>,
+    original: Option<&[u8]>,
+) -> Result<(), ApiError> {
+    if let Some(encoded) = avatar {
         validate_avatar_jpeg(encoded)?;
     }
-    let updated = sqlx::query("UPDATE users SET avatar_jpeg=$2 WHERE user_id=$1 AND disabled_at IS NULL")
-        .bind(user.user_id)
+    let updated = sqlx::query(
+        "UPDATE users SET avatar_jpeg=$2,
+            avatar_original=CASE WHEN $3::bytea IS NOT NULL OR avatar_jpeg IS DISTINCT FROM $2
+                                 THEN $3 ELSE avatar_original END
+         WHERE user_id=$1 AND disabled_at IS NULL",
+    )
+        .bind(user)
         .bind(avatar)
-        .execute(&mut *tx)
+        .bind(original)
+        .execute(db)
         .await?;
     if updated.rows_affected() != 1 {
         return Err(ApiError(Code::SessionRevoked));
     }
-    tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 pub(crate) fn validate_avatar_jpeg(encoded: &str) -> Result<(), ApiError> {

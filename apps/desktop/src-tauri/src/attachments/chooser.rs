@@ -238,7 +238,7 @@ impl FileKind {
             Self::Profile => (
                 "프로필 이미지 선택",
                 "*.jpg;*.jpeg;*.png;*.webp",
-                10 * 1024 * 1024,
+                ctalk_protocol::PROFILE_IMAGE_MAX_BYTES,
             ),
             Self::History => (
                 "대화 이력 파일 선택",

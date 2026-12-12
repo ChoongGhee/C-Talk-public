@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core'
 import { pickMessengerFile } from './filePicker'
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
 import { UserRoundMinus } from 'lucide-react'
@@ -13,7 +14,10 @@ type RoomAction = ReturnType<typeof useRoomAction>
 
 type RoomAttempts = Map<string, TrackedCommand>
 
-function useRoomAction(done: (roomId: string | null, command: TrackedCommand) => void, attempts?: RoomAttempts, key = '') {
+function useRoomAction(
+  done: (roomId: string | null, command: TrackedCommand) => void,
+  attempts?: RoomAttempts, key = '', send = nativeChat.track,
+) {
   const [attempt, setAttempt] = useState<TrackedCommand | null>(() => attempts?.get(key) ?? null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -31,7 +35,7 @@ function useRoomAction(done: (roomId: string | null, command: TrackedCommand) =>
     setBusy(true)
     setError('')
     try {
-      const receipt = await nativeChat.track(command, retry)
+      const receipt = await send(command, retry)
       if (receipt && attempts?.get(key) === command) attempts.delete(key)
       if (receipt?.outcome === 'committed') {
         setAttempt(null)
@@ -41,6 +45,11 @@ function useRoomAction(done: (roomId: string | null, command: TrackedCommand) =>
         setError('요청이 거부되었습니다. ' + (receipt.error?.code ?? ''))
       }
     } catch (cause) {
+      if ('original' in command && ['invalid_input', 'payload_too_large', 'forbidden', 'room_not_found', 'command_id_conflict']
+        .includes((cause as { code?: string } | null)?.code ?? '')) {
+        if (attempts?.get(key) === command) attempts.delete(key)
+        setAttempt(null)
+      }
       setError(errorMessage(cause))
     } finally {
       running.current = false
@@ -319,6 +328,20 @@ export function RoomAnnouncementEditor({ room, attempts, close }: { room: Room; 
   </form>
 }
 
+type LocalCoverCommand = TrackedCommand & { original?: File }
+
+async function sendCover(command: LocalCoverCommand, retry: boolean) {
+  if (!command.original) return nativeChat.track(command, retry)
+  return invoke<Awaited<ReturnType<typeof nativeChat.track>>>('save_cover_original', await command.original.arrayBuffer(), {
+    headers: {
+      'x-ctalk-thumbnail': String(command.data.jpeg),
+      'x-ctalk-command': command.commandId,
+      'x-ctalk-room': String(command.roomId),
+      'x-ctalk-retry': retry ? '1' : '0',
+    },
+  })
+}
+
 export function RoomInfoEditor({ room, attempts, close }: { room: Room; attempts: RoomAttempts; close: () => void }) {
   const online = useChat((state) => state.online)
   const id = useId()
@@ -331,6 +354,7 @@ export function RoomInfoEditor({ room, attempts, close }: { room: Room; attempts
     const pending = attempts.get(coverKey)
     return pending ? pending.data.jpeg as string | null : room.cover?.jpeg ?? null
   })
+  const [original, setOriginal] = useState<File>()
   const [savedName, setSavedName] = useState(room.name)
   const [savedCover, setSavedCover] = useState(room.cover?.jpeg ?? null)
   const [nameConfirmed, setNameConfirmed] = useState(false)
@@ -344,10 +368,11 @@ export function RoomInfoEditor({ room, attempts, close }: { room: Room; attempts
   const changeCover = useRoomAction((_, command) => {
     setSavedCover(command.data.jpeg as string | null)
     setCoverConfirmed(true)
-  }, attempts, coverKey)
+    setOriginal(undefined)
+  }, attempts, coverKey, sendCover)
   const busy = rename.busy || changeCover.busy || preparing
   const changeName = !rename.attempt && name.trim() !== savedName
-  const replaceCover = !changeCover.attempt && cover !== savedCover
+  const replaceCover = !changeCover.attempt && (Boolean(original) || cover !== savedCover)
   const canSave = online && !busy && (!changeName || Boolean(name.trim())) && (changeName || replaceCover)
 
   async function preview() {
@@ -359,6 +384,7 @@ export function RoomInfoEditor({ room, attempts, close }: { room: Room; attempts
       const file = await pickMessengerFile('profile')
       if (!file) return
       setCover(await avatarThumbnail(file, '채팅방 대표 사진'))
+      setOriginal(file)
       setCoverConfirmed(false)
     } catch (cause) {
       setFileError(errorMessage(cause))
@@ -372,7 +398,10 @@ export function RoomInfoEditor({ room, attempts, close }: { room: Room; attempts
     event.preventDefault()
     if (!canSave || composing.current || preparingRef.current) return
     if (changeName) void rename.run(trackedCommand(room.id, 'room.rename', { name: name.trim() }))
-    if (replaceCover) void changeCover.run(trackedCommand(room.id, 'room.cover.set', { jpeg: cover }))
+    if (replaceCover) {
+      const command: LocalCoverCommand = { ...trackedCommand(room.id, 'room.cover.set', { jpeg: cover }), original }
+      void changeCover.run(command)
+    }
   }
 
   return <Modal title="채팅방 정보 편집" close={() => { if (!busy) close() }}>
@@ -384,9 +413,9 @@ export function RoomInfoEditor({ room, attempts, close }: { room: Room; attempts
         </button>
         <div>
           <strong>대표 이미지</strong>
-          <p className="muted">이미지를 눌러 변경하세요.</p>
+          <p className="muted">이미지를 눌러 변경하세요. 등록한 원본은 채팅방 참여자가 볼 수 있습니다.</p>
           {cover && <button type="button" className="secondary" disabled={busy || Boolean(changeCover.attempt)}
-            onClick={() => { setCover(null); setCoverConfirmed(false); setFileError('') }}>기본 이미지로 복원</button>}
+            onClick={() => { setCover(null); setOriginal(undefined); setCoverConfirmed(false); setFileError('') }}>기본 이미지로 복원</button>}
         </div>
       </div>
       {fileError && <p className="error" role="alert">{fileError}</p>}

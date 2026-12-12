@@ -144,7 +144,7 @@ async fn readable_file(path: &std::path::Path, size: i64) -> Result<(), ApiError
     Ok(())
 }
 
-fn raster_type(prefix: &[u8]) -> &'static str {
+pub(super) fn raster_type(prefix: &[u8]) -> &'static str {
     match prefix {
         bytes if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => "image/png",
         [0xff, 0xd8, 0xff, ..] => "image/jpeg",

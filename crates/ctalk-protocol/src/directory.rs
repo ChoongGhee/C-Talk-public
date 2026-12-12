@@ -54,3 +54,10 @@ pub struct DirectorySnapshot {
 pub struct DirectRoomQuery {
     pub peer_user_id: Uuid,
 }
+
+pub const PROFILE_IMAGE_MAX_BYTES: usize = 10 * 1024 * 1024;
+pub const PROFILE_IMAGE_PAYLOAD_LIMIT: usize = PROFILE_IMAGE_MAX_BYTES + AVATAR_BASE64_LIMIT + 1;
+pub const PROFILE_AVATAR_UPLOAD_PATH: &str = "/api/v1/profile/avatar/original";
+pub const USER_PROFILE_IMAGE_ROUTE: &str = "/api/v1/directory/members/{id}/avatar/original";
+pub const ROOM_PROFILE_IMAGE_ROUTE: &str = "/api/v1/rooms/{id}/cover/original";
+pub const ROOM_PROFILE_UPLOAD_ROUTE: &str = "/api/v1/rooms/{id}/cover/original/{command_id}";

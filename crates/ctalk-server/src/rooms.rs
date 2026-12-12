@@ -345,6 +345,7 @@ pub async fn set_cover(
     room: &Room,
     owner: bool,
     jpeg: Option<&str>,
+    original: Option<&[u8]>,
 ) -> Result<Option<RoomEventBody>, ApiError> {
     if room.direct || !owner {
         return Err(ApiError(Code::Forbidden));
@@ -352,11 +353,16 @@ pub async fn set_cover(
     if let Some(jpeg) = jpeg {
         directory::validate_avatar_jpeg(jpeg)?;
     }
+    // The original is replaced in the thumbnail transaction. An older client
+    // changing or removing the thumbnail clears the original in that same write.
     let updated = sqlx::query(
-        "UPDATE rooms SET cover_jpeg=$2 WHERE room_id=$1 AND cover_jpeg IS DISTINCT FROM $2",
+        "UPDATE rooms SET cover_jpeg=$2, cover_original=$3
+         WHERE room_id=$1 AND (cover_jpeg IS DISTINCT FROM $2 OR
+             ($3::bytea IS NOT NULL AND cover_original IS DISTINCT FROM $3))",
     )
     .bind(room.room_id)
     .bind(jpeg)
+    .bind(original)
     .execute(db)
     .await?;
     Ok(
