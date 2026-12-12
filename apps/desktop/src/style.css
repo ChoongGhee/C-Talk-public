@@ -528,11 +528,16 @@ button svg {
 .sidebar-tabpanel[hidden] {
   display: none;
 }
+.room-list-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--control-gap);
+  margin: 0 12px 10px;
+}
 .room-list-tools {
   display: flex;
   gap: 4px;
   align-items: center;
-  margin: 0 12px 10px;
 }
 .room-list-tools .room-search {
   flex: 1;
@@ -542,7 +547,7 @@ button svg {
 .room-list-tools .icon {
   flex: none;
   width: 28px;
-  height: 30px;
+  height: var(--control-height);
 }
 .room-list-tools .selected {
   color: var(--accent);
@@ -2383,11 +2388,9 @@ mark.search-match {
   height: 58%;
 }
 .room-history-import {
-  align-self: start;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0 8px 6px;
+  justify-content: flex-start;
+  gap: 7px;
+  padding-inline: 9px;
 }
 .settings-avatar-actions {
   display: flex;

@@ -228,21 +228,23 @@ export const RoomList = memo(function RoomList({ previews, select, leave, create
   }
 
   return <>
-    <div className="room-list-tools">
-      <SearchField label="대화방 검색" value={query} onChange={setQuery} inputRef={searchRef} />
-      {createGroup && <IconButton label="새 그룹 대화" disabled={!online} onClick={createGroup}>
-        <Plus size={17} />
-      </IconButton>}
-      {accountId && <IconButton label="새 폴더" disabled={!preferences || busy} onClick={(event) => {
-        setQuery('')
-        setFilter(false)
-        setEditor({ name: '', trigger: event.currentTarget })
-      }}><FolderPlus size={17} /></IconButton>}
-      <IconButton className={'icon' + (filter ? ' selected' : '')} label="읽지 않은 방만 보기"
-        aria-pressed={filter} onClick={() => setFilter(!filter)}><ListFilter size={17} /></IconButton>
+    <div className="room-list-controls">
+      <div className="room-list-tools">
+        <SearchField label="대화방 검색" value={query} onChange={setQuery} inputRef={searchRef} />
+        {createGroup && <IconButton label="새 그룹 대화" disabled={!online} onClick={createGroup}>
+          <Plus size={17} />
+        </IconButton>}
+        {accountId && <IconButton label="새 폴더" disabled={!preferences || busy} onClick={(event) => {
+          setQuery('')
+          setFilter(false)
+          setEditor({ name: '', trigger: event.currentTarget })
+        }}><FolderPlus size={17} /></IconButton>}
+        <IconButton className={'icon' + (filter ? ' selected' : '')} label="읽지 않은 방만 보기"
+          aria-pressed={filter} onClick={() => setFilter(!filter)}><ListFilter size={17} /></IconButton>
+      </div>
+      {importHistory && <button type="button" className="secondary room-history-import" disabled={!online}
+        onClick={importHistory}><FileInput size={15} aria-hidden="true" />대화 이력 가져오기</button>}
     </div>
-    {importHistory && <button type="button" className="secondary room-history-import" disabled={!online}
-      onClick={importHistory}><FileInput size={15} />대화 이력 가져오기</button>}
     <div className="room-groups">
       {error && !remove && <p className="error" role="alert">{error}</p>}
       {editor && !editor.id && editForm}
