@@ -1279,9 +1279,21 @@ aside.room-announcement > p {
   background: var(--mine);
   border-radius: 9px 0 9px 9px;
 }
+.timeline[data-emoji-size='small'] {
+  --standalone-emoji-size: 24px;
+}
+.timeline[data-emoji-size='large'] {
+  --standalone-emoji-size: 40px;
+}
+.emoji-display-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--control-gap);
+}
 .emoji-message {
   display: block;
-  font: 32px/1.25 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', sans-serif;
+  font: var(--standalone-emoji-size, 32px)/1.25 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', sans-serif;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

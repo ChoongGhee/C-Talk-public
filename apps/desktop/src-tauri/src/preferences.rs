@@ -62,10 +62,20 @@ impl Default for Options {
     }
 }
 
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum StandaloneEmojiSize {
+    Small,
+    #[default]
+    Standard,
+    Large,
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Saved {
     options: Options,
+    standalone_emoji_sizes: BTreeMap<Uuid, StandaloneEmojiSize>,
     muted_rooms: BTreeMap<Uuid, BTreeSet<Uuid>>,
     room_lists: BTreeMap<Uuid, RoomListPreferences>,
     download_directory: Option<PathBuf>,
@@ -187,10 +197,17 @@ impl Preferences {
         &self,
         options: Option<OptionsPatch>,
         room: Option<(Uuid, Uuid, bool)>,
+        emoji: Option<(Uuid, StandaloneEmojiSize)>,
     ) -> io::Result<()> {
         self.update(|next| {
             if let Some(options) = options {
                 options.apply(&mut next.options);
+            }
+            if let Some((user, size)) = emoji {
+                match size {
+                    StandaloneEmojiSize::Standard => { next.standalone_emoji_sizes.remove(&user); }
+                    _ => { next.standalone_emoji_sizes.insert(user, size); }
+                }
             }
             if let Some((user, room, enabled)) = room {
                 if enabled {
@@ -242,6 +259,7 @@ pub(super) struct SettingsView {
     room_notifications: Option<bool>,
     tray_available: bool,
     muted_room_ids: BTreeSet<Uuid>,
+    standalone_emoji_size: StandaloneEmojiSize,
 }
 
 #[tauri::command]
@@ -252,13 +270,14 @@ pub(super) fn desktop_settings(
     room_id: Option<Uuid>,
     options: Option<OptionsPatch>,
     room_notifications: Option<bool>,
+    standalone_emoji_size: Option<StandaloneEmojiSize>,
 ) -> Result<SettingsView, IpcError> {
     let snapshot = state.manager().ok().map(|manager| manager.snapshot());
     let user = snapshot.as_ref().and_then(|snapshot| snapshot.user.as_ref()).map(|user| user.user_id);
     if account_id.is_some() && account_id != user {
         return Err(IpcError {
             code: "desktop_settings_account_changed",
-            message: "현재 계정의 알림 설정을 확인할 수 없습니다.".into(),
+            message: "현재 계정의 환경설정을 확인할 수 없습니다.".into(),
         });
     }
     let room = room_id.zip(user).filter(|(id, _)| {
@@ -274,11 +293,17 @@ pub(super) fn desktop_settings(
             })
         })
         .transpose()?;
+    let emoji_change = standalone_emoji_size.map(|size| {
+        user.map(|user| (user, size)).ok_or(IpcError {
+            code: "desktop_settings_account_changed",
+            message: "현재 계정의 환경설정을 확인할 수 없습니다.".into(),
+        })
+    }).transpose()?;
     let options_changed = options.is_some();
-    if options_changed || room_change.is_some() {
+    if options_changed || room_change.is_some() || emoji_change.is_some() {
         state
             .preferences
-            .update_desktop(options, room_change)
+            .update_desktop(options, room_change, emoji_change)
             .map_err(|_| IpcError {
                 code: "desktop_settings",
                 message: "환경설정을 저장하지 못했습니다.".into(),
@@ -302,6 +327,7 @@ pub(super) fn desktop_settings(
     let saved = state.preferences.saved.lock().unwrap();
     Ok(SettingsView {
         options: saved.options,
+        standalone_emoji_size: user.and_then(|id| saved.standalone_emoji_sizes.get(&id)).copied().unwrap_or_default(),
         room_notifications: room.map(|(user, id)| !is_muted(&saved, user, id)),
         tray_available: app.tray_by_id(crate::TRAY_ID).is_some(),
         muted_room_ids: user.and_then(|account| saved.muted_rooms.get(&account)).cloned().unwrap_or_default(),
@@ -368,7 +394,7 @@ mod tests {
             r#"{"showTray":false,"notificationSound":false,"reactionNotifications":false}"#,
         ).unwrap();
         store
-            .update_desktop(Some(options), Some((user, muted, false)))
+            .update_desktop(Some(options), Some((user, muted, false)), None)
             .unwrap();
         let store = Preferences::read(Some(path.clone()));
         assert!(!store.options().show_tray);
@@ -383,7 +409,7 @@ mod tests {
         );
         assert_eq!(store.toast_sound(user, normal, NoticeKind::Reaction), None);
         store
-            .update_desktop(None, Some((user, muted, true)))
+            .update_desktop(None, Some((user, muted, true)), None)
             .unwrap();
         assert_eq!(
             Preferences::read(Some(path)).toast_sound(user, muted, NoticeKind::Message),

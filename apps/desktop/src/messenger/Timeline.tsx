@@ -13,6 +13,7 @@ import { Modal } from '../ui'
 import { deliveryLabels, MessageRow } from './MessageRow'
 import type { Message } from './bridge'
 import { useChat } from './store'
+import { useDesktopSettings } from './DesktopSettings'
 import { MessageEditor, newEditDraft, type EditDraft } from './MessageEditor'
 import { MessageMenu } from './MessageMenu'
 import { SearchMarkedText } from './MessageText'
@@ -32,6 +33,8 @@ function canGroup(previous: Message, next: Message) {
 export const Timeline = memo(function Timeline({ tool, profiles, onProfile }: {
   tool: RoomTool | null; profiles: ReadonlyMap<string, DirectoryMember>; onProfile: (userId: string) => void
 }) {
+  const { emojiSize } = useDesktopSettings()
+  const previousEmojiSize = useRef(emojiSize)
   const rows = useChat((state) => state.rows)
   const before = useChat((state) => state.before)
   const after = useChat((state) => state.after)
@@ -187,6 +190,11 @@ export const Timeline = memo(function Timeline({ tool, profiles, onProfile }: {
     alignTail()
   }, [alignTail, stopUserScroll])
   useLayoutEffect(() => {
+    if (previousEmojiSize.current === emojiSize) return
+    previousEmojiSize.current = emojiSize
+    if (browsingSince === null && !historical) scrollToBottom()
+  }, [emojiSize, browsingSince, historical, scrollToBottom])
+  useLayoutEffect(() => {
     const newArrival = arrivals !== handledArrivals.current
     handledArrivals.current = arrivals
     if (!list.current) return
@@ -233,7 +241,7 @@ export const Timeline = memo(function Timeline({ tool, profiles, onProfile }: {
   const jumpIndex = initialHighlight.current ? rows.findIndex((row) => row.id === initialHighlight.current?.id) : -1
   const unseen = browsingSince === null ? 0 : arrivals - browsingSince
   return (
-    <div className="timeline" aria-label="메시지 이력"
+    <div className="timeline" data-emoji-size={emojiSize} aria-label="메시지 이력"
       onPointerDown={(event) => {
         if (event.target === scroller.current || (event.pointerType === 'touch' && scroller.current?.contains(event.target as Node)))
           beginUserScroll()

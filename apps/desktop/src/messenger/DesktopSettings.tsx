@@ -11,19 +11,23 @@ type Options = {
   notificationSound: boolean
   reactionNotifications: boolean
 }
+type StandaloneEmojiSize = 'small' | 'standard' | 'large'
+
 type DesktopPreferences = {
+  standaloneEmojiSize: StandaloneEmojiSize
   options: Options
   trayAvailable: boolean
   mutedRoomIds: string[]
 }
 
-type SettingsChange = { options?: Partial<Options>; roomNotifications?: boolean }
+type SettingsChange = { options?: Partial<Options>; roomNotifications?: boolean; standaloneEmojiSize?: StandaloneEmojiSize }
 type DownloadDirectory = { path: string; useDefault: boolean }
 
 function useDesktopPreferences(accountId?: string) {
   const [settings, setSettings] = useState<DesktopPreferences | null>(null)
   const [pending, setPending] = useState<Record<string, boolean>>({})
   const [error, setError] = useState('')
+  const [pendingEmojiSize, setPendingEmojiSize] = useState<StandaloneEmojiSize>()
   const writing = useRef(new Set<string>())
   const writes = useRef(Promise.resolve())
 
@@ -36,10 +40,11 @@ function useDesktopPreferences(accountId?: string) {
     return () => { live = false }
   }, [accountId])
 
-  async function save(key: string, value: boolean, change: SettingsChange, roomId?: string) {
+  async function save(key: string, value: boolean | StandaloneEmojiSize, change: SettingsChange, roomId?: string) {
     if (!settings || writing.current.has(key)) return false
     writing.current.add(key)
-    setPending((current) => ({ ...current, [key]: value }))
+    if (typeof value === 'boolean') setPending((current) => ({ ...current, [key]: value }))
+    else setPendingEmojiSize(value)
     setError('')
     const write = writes.current.then(() => invoke<DesktopPreferences>('desktop_settings', { accountId, roomId, ...change }))
     writes.current = write.then(() => {}, () => {})
@@ -51,7 +56,8 @@ function useDesktopPreferences(accountId?: string) {
       return false
     } finally {
       writing.current.delete(key)
-      setPending((current) => {
+      if (typeof value !== 'boolean') setPendingEmojiSize(undefined)
+      else setPending((current) => {
         const next = { ...current }
         delete next[key]
         return next
@@ -61,6 +67,9 @@ function useDesktopPreferences(accountId?: string) {
 
   return {
     options: settings?.options,
+    emojiSize: pendingEmojiSize ?? settings?.standaloneEmojiSize ?? 'standard',
+    emojiSizePending: pendingEmojiSize !== undefined,
+    saveEmojiSize: (size: StandaloneEmojiSize) => save('standaloneEmojiSize', size, { standaloneEmojiSize: size }),
     trayAvailable: settings?.trayAvailable,
     pending,
     error,
@@ -85,9 +94,10 @@ export function useDesktopSettings() {
 
 export function DesktopSettings({ roomId, category }: {
   roomId?: string
-  category?: 'general' | 'notifications'
+  category?: 'general' | 'notifications' | 'reactions'
 }) {
   const { options, trayAvailable, pending, error, roomEnabled, saveOption, saveRoom } = useDesktopSettings()
+  const { emojiSize, emojiSizePending, saveEmojiSize } = useDesktopSettings()
   const roomNotifications = roomId ? roomEnabled(roomId) : undefined
   const showTray = pending.showTray ?? options?.showTray
   const desktopNotifications = pending.desktopNotifications ?? options?.desktopNotifications
@@ -126,6 +136,20 @@ export function DesktopSettings({ roomId, category }: {
         </label>}
       </section>}
     </div>
+    {category === 'reactions' && options && <section className="settings-section desktop-settings" aria-labelledby="settings-emoji-size">
+      <h3 id="settings-emoji-size">이모지 표시</h3>
+      <div className="emoji-display-controls">
+        <label htmlFor="standalone-emoji-size">단독 이모지 크기</label>
+        <select id="standalone-emoji-size" value={emojiSize} disabled={emojiSizePending}
+          onChange={(event) => void saveEmojiSize(event.target.value as StandaloneEmojiSize)}>
+          <option value="small">작게</option>
+          <option value="standard">기본</option>
+          <option value="large">크게</option>
+        </select>
+        <button type="button" className="secondary" disabled={emojiSizePending || emojiSize === 'standard'}
+          onClick={() => void saveEmojiSize('standard')}>기본 크기로 복원</button>
+      </div>
+    </section>}
     {category && !options && !error && <p className="muted settings-error" role="status">환경설정을 불러오는 중…</p>}
     {category && error && <p className="error settings-error" role="alert">{error}</p>}
   </>

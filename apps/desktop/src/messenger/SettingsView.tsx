@@ -150,7 +150,7 @@ export function SettingsView({ user, native, roomId, close, importHistory, onlin
               </section>}
             </div>
             {native && <DesktopSettings key={roomId ?? ''} roomId={roomId}
-              category={category === 'general' || category === 'notifications' ? category : undefined} />}
+              category={category === 'general' || category === 'notifications' || category === 'reactions' ? category : undefined} />}
             <div hidden={category !== 'reactions'}><QuickReactionsSettings /></div>
             <div hidden={category !== 'tools'}>
               <section className="settings-section" aria-labelledby="settings-tools">
