@@ -462,6 +462,16 @@ impl ServerApiClient {
         .await
     }
 
+    pub(crate) async fn announcement_history(
+        &self, token: &str, room: Uuid, before: Option<ctalk_protocol::Seq>,
+    ) -> Result<ctalk_protocol::AnnouncementPage, ClientError> {
+        let mut url = self.url(&format!("/api/v1/rooms/{room}/announcements"));
+        if let Some(before) = before {
+            url.query_pairs_mut().append_pair("before", &String::from(before));
+        }
+        json(self.http.get(url).bearer_auth(token)).await
+    }
+
     pub async fn snapshot(&self, token: &str, room: Uuid) -> Result<RoomSnapshot, ClientError> {
         json(
             self.http

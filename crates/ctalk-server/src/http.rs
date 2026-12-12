@@ -150,6 +150,7 @@ pub fn router(state: auth::State) -> Router {
             "/api/v1/rooms/{room_id}/snapshot",
             get(synchronization::snapshot),
         )
+        .route("/api/v1/rooms/{room_id}/announcements", get(crate::announcements::history))
         .route("/api/v1/rooms/{room_id}/messages", get(history::page))
         .route(
             "/api/v1/rooms/{room_id}/messages/{message_id}/context",

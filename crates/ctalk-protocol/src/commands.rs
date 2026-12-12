@@ -32,6 +32,15 @@ pub enum CommandBody {
     RoomRename { name: String },
     #[serde(rename = "room.announcement.set")]
     RoomAnnouncementSet { text: Option<String> },
+    #[serde(rename = "room.announcement.pin")]
+    RoomAnnouncementPin {
+        text: Option<String>,
+        source_message_id: Option<Uuid>,
+        #[serde(default)]
+        notify: bool,
+    },
+    #[serde(rename = "room.announcement.unpin")]
+    RoomAnnouncementUnpin { announcement_id: Uuid },
     #[serde(rename = "room.cover.set")]
     RoomCoverSet { jpeg: Option<String> },
     #[serde(rename = "room.leave")]

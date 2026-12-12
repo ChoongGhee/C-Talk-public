@@ -1,18 +1,19 @@
 import { useState } from 'react'
-import { Copy, Info, Pencil, Reply, Trash2 } from 'lucide-react'
+import { Copy, Info, Megaphone, Pencil, Reply, Trash2 } from 'lucide-react'
 import { ContextMenu, MenuItem, type MenuAnchor } from '../ContextMenu'
 import { errorMessage, messenger, type Message } from './bridge'
 import { canRespondToMessage, replyToMessage } from './messageActions'
 import { nativeChat } from './nativeChat'
 import { useChat } from './store'
 
-export function MessageMenu({ anchor, message, close, details, startEdit, editorOpen }: {
+export function MessageMenu({ anchor, message, close, details, startEdit, editorOpen, announce }: {
   anchor: MenuAnchor
   message: Message
   close: () => void
   details: () => void
   startEdit: () => void
   editorOpen: boolean
+  announce: (message: Message) => void
 }) {
   const [status, setStatus] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -22,6 +23,10 @@ export function MessageMenu({ anchor, message, close, details, startEdit, editor
     && state.user?.id === message.senderId
     && state.rooms.find((room) => room.id === message.roomId)?.archived === false)
     && message.delivery === 'sent' && !message.deleted
+
+  const canAnnounce = useChat((state) => state.native && state.online && state.rooms.some((room) =>
+    room.id === message.roomId && !room.archived && room.announcement?.managed))
+    && message.delivery === 'sent' && !message.deleted && !message.system
 
   async function deleteMessage(done: () => void) {
     if (!canModify || deleting) return
@@ -60,6 +65,7 @@ export function MessageMenu({ anchor, message, close, details, startEdit, editor
         }}><Copy size={15} />본문 복사</MenuItem>}
       {canRespondToMessage(message, native) && <MenuItem
         onClick={() => { dismiss(); replyToMessage(message) }}><Reply size={15} />답장</MenuItem>}
+      {canAnnounce && <MenuItem onClick={() => { dismiss(); announce(message) }}><Megaphone size={15} />공지 등록</MenuItem>}
       <MenuItem onClick={() => { dismiss(); details() }}><Info size={15} />메시지 정보</MenuItem>
       {canModify && <>
         {!message.isPoll && <MenuItem disabled={editorOpen}

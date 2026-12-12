@@ -30,7 +30,8 @@ function canGroup(previous: Message, next: Message) {
     && elapsed >= 0 && elapsed <= 5 * 60_000
 }
 
-export const Timeline = memo(function Timeline({ tool, profiles, onProfile }: {
+export const Timeline = memo(function Timeline({ tool, profiles, onProfile, onAnnounce }: {
+  onAnnounce: (message: Message) => void
   tool: RoomTool | null; profiles: ReadonlyMap<string, DirectoryMember>; onProfile: (userId: string) => void
 }) {
   const { emojiSize } = useDesktopSettings()
@@ -358,6 +359,7 @@ export const Timeline = memo(function Timeline({ tool, profiles, onProfile }: {
             if (latest && !latest.deleted) setEdit(newEditDraft(latest))
           }}
           details={() => setInfo(menuMessage)}
+          announce={onAnnounce}
         />
       )}
       {info && (

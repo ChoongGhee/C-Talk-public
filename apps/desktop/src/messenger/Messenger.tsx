@@ -5,6 +5,7 @@ import {
   Bot,
   FileInput,
   FileOutput,
+  History,
   LogOut,
   Megaphone,
   Pencil,
@@ -15,7 +16,7 @@ import {
   X,
 } from 'lucide-react'
 import { IconButton } from '../ui'
-import { messenger, errorMessage, type Member, type NetworkUpdate } from './bridge'
+import { messenger, errorMessage, type Member, type Message, type NetworkUpdate } from './bridge'
 import { Avatar, AvatarPhotos, Presence } from './Avatar'
 import { useChat } from './store'
 import { Timeline } from './Timeline'
@@ -23,11 +24,12 @@ import { Composer } from './Composer'
 import { ConnectionPanel } from './ConnectionPanel'
 import { trace } from '../diagnostics'
 import { MessageSearch } from './NativeDialogs'
-import { RoomAnnouncementEditor, RoomCreate, RoomInfoEditor, RoomInvite, RoomLeave, RoomMembers } from './GroupDialog'
+import { RoomCreate, RoomInfoEditor, RoomInvite, RoomLeave, RoomMembers } from './GroupDialog'
 import { SettingsView } from './SettingsView'
 import { DesktopPreferencesProvider } from './DesktopSettings'
 import { MemberDirectory, MemberProfileDialog, type DirectoryMember, type DirectorySnapshot } from './MemberDirectory'
 import { RoomIcon, RoomList } from './RoomList'
+import { RoomAnnouncementEditor, RoomAnnouncementHistory } from './RoomAnnouncements'
 import { RoomPanel, roomPanelId, type RoomTool } from './RoomPanel'
 import { nativeChat, type RoomPreview, type TrackedCommand } from './nativeChat'
 import { HistoryExport, HistoryImport } from './HistoryDialogs'
@@ -90,7 +92,10 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
   const activeTool = room && roomTool?.roomId === room.id && (roomTool.kind !== 'invite' || canManageRoom)
     ? roomTool.kind : null
   const [editingRoom, setEditingRoom] = useState<string | null>(null)
-  const [editingAnnouncement, setEditingAnnouncement] = useState<string | null>(null)
+  const canPostAnnouncement = Boolean(native && room && !room.archived
+    && (room.announcement?.managed || (room.announcement && canManageRoom)))
+  const [editingAnnouncement, setEditingAnnouncement] = useState<{ roomId: string; source?: Message } | null>(null)
+  const announceMessage = useCallback((source: Message) => setEditingAnnouncement({ roomId: source.roomId, source }), [])
   const announcementButton = useRef<HTMLButtonElement>(null)
   const [leaving, setLeaving] = useState<{ roomId: string; trigger: HTMLElement } | null>(null)
   const leavingRoom = native && leaving ? rooms.find((item) => item.id === leaving.roomId && item.kind === 'group') : undefined
@@ -156,7 +161,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
   }, [pendingRoom, rooms, selectRoom])
   useEffect(() => {
     setRoomTool((current) => current?.roomId === roomId ? current : null)
-    setEditingAnnouncement((current) => current === roomId ? current : null)
+    setEditingAnnouncement((current) => current?.roomId === roomId ? current : null)
     setEditingRoom((current) => current === roomId ? current : null)
     setLeaving((current) => current?.roomId === roomId ? current : null)
   }, [roomId])
@@ -396,10 +401,15 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
             </div>
             {canManageRoom && <IconButton label="채팅방 정보 편집" disabled={!online}
               aria-haspopup="dialog" onClick={() => setEditingRoom(roomId)}><Pencil size={16} /></IconButton>}
-            {canManageRoom && room?.announcement && <IconButton ref={announcementButton}
-              label={room.announcement.text ? '공지 수정' : '공지 등록'} disabled={!online}
-              aria-expanded={editingAnnouncement === room.id}
-              onClick={() => setEditingAnnouncement((current) => current === room.id ? null : room.id)}><Megaphone size={17} /></IconButton>}
+            {canPostAnnouncement && room && <IconButton ref={announcementButton}
+              label={room.announcement?.managed || !room.announcement?.text ? '새 공지 작성' : '공지 수정'} disabled={!online}
+              aria-expanded={editingAnnouncement?.roomId === room.id}
+              onClick={() => setEditingAnnouncement((current) => current?.roomId === room.id ? null : { roomId: room.id })}>
+                <Megaphone size={17} />
+              </IconButton>}
+            {native && room?.announcement?.managed && <IconButton label="공지 이력"
+              aria-expanded={activeTool === 'announcements'} aria-controls={roomPanelId}
+              onClick={(event) => openRoomTool('announcements', event.currentTarget)}><History size={17} /></IconButton>}
             {room && native && (
               <IconButton label="메시지 검색" disabled={!openRoomSearch}
                 aria-expanded={activeTool === 'search'} aria-controls={roomPanelId}
@@ -432,14 +442,17 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
               onClick={(event) => leaveRoom(group.id, event.currentTarget)}><LogOut size={17} /></IconButton>}
           </header>
         )}
-        {room?.announcement && (canManageRoom && editingAnnouncement === room.id
-          ? <RoomAnnouncementEditor key={'announcement:' + room.id} room={room} attempts={roomAttempts.current} close={() => {
+        {room?.announcement && (canPostAnnouncement && editingAnnouncement?.roomId === room.id
+          ? <RoomAnnouncementEditor key={room.id + ':' + (editingAnnouncement.source?.id ?? '')} room={room}
+              attempts={roomAttempts.current} source={editingAnnouncement.source} close={() => {
               setEditingAnnouncement(null)
               announcementButton.current?.focus({ preventScroll: true })
             }} />
           : room.announcement.text && <aside className="room-announcement" aria-label="채팅방 공지">
               <strong><Megaphone size={15} />공지</strong>
               <p>{room.announcement.text}</p>
+              {room.announcement.managed && <button type="button" className="secondary"
+                onClick={(event) => openRoomTool('announcements', event.currentTarget)}>공지 보기</button>}
             </aside>)}
         {error && (
           <p className="error timeline-status" role="alert">
@@ -448,7 +461,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
         )}
         <div className={'room-body' + (activeTool ? ' has-tool' : '')}>
           <div className="room-history">
-            {room ? <Timeline key={generation} tool={activeTool} profiles={profiles} onProfile={setProfileId} /> : roomId ? (
+            {room ? <Timeline key={generation} tool={activeTool} profiles={profiles} onProfile={setProfileId} onAnnounce={announceMessage} /> : roomId ? (
               <p className="empty timeline-empty timeline" role="status">대화방을 동기화하는 중입니다.</p>
             ) : peer ? (
               <div className="empty timeline-empty timeline">
@@ -479,7 +492,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
           </div>
           {room && activeTool && <RoomPanel key={activeTool} panelRef={toolElement} close={() => closeRoomTool()}
             title={activeTool === 'members' ? '대화 참여자 · ' + members.length
-              : activeTool === 'invite' ? '멤버 초대' : '대화방에서 메시지 검색'}>
+              : activeTool === 'invite' ? '멤버 초대' : activeTool === 'announcements' ? '공지 이력' : '대화방에서 메시지 검색'}>
             {activeTool === 'members'
               ? <RoomMembers key={room.id} room={native ? room : undefined} members={members}
                   canRemove={canManageRoom} attempts={roomAttempts.current}
@@ -489,7 +502,10 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
                   attempts={roomAttempts.current} close={() => closeRoomTool()}
                   invited={() => setRoomTool((current) => current?.roomId === room.id && current.kind === 'invite'
                     ? { roomId: room.id, kind: 'members' } : current)} />
-                : <MessageSearch key={room.id} roomId={room.id} directory={directory}
+                : activeTool === 'announcements'
+                  ? <RoomAnnouncementHistory key={room.id} room={room} attempts={roomAttempts.current}
+                      close={() => closeRoomTool(false)} />
+                  : <MessageSearch key={room.id} roomId={room.id} directory={directory}
                   close={() => closeRoomTool(false)} />}
           </RoomPanel>}
         </div>

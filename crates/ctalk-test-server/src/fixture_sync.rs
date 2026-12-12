@@ -164,6 +164,7 @@ impl FixtureRoom {
             everyone_mentions: self.kind == RoomKind::Group,
             announcement: (self.kind == RoomKind::Group).then(|| RoomAnnouncement {
                 text: self.announcement.clone(),
+                ..RoomAnnouncement::default()
             }),
             cover: (self.kind == RoomKind::Group).then(|| RoomCover {
                 jpeg: self.cover_jpeg.clone(),

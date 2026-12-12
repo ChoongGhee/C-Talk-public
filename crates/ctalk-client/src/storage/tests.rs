@@ -332,6 +332,62 @@ async fn live_notices_target_everyone_and_ignore_replayed_or_own_reactions() {
 }
 
 #[tokio::test]
+async fn announcement_notices_only_target_live_opt_in_updates_once() {
+    use crate::NoticeKind;
+    use ctalk_protocol::RoomAnnouncement;
+
+    let root = tempfile::tempdir().unwrap();
+    let user = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    let room = Uuid::new_v4();
+    let member = Uuid::new_v4();
+    let cache = Cache::open(root.path().join("announcement.sqlite3"), "scope".into(), user, 200)
+        .await
+        .unwrap();
+    init(&cache, summary(room, member, 0), 0).await;
+    let pin = |seq, actor, notify| RoomEvent {
+        event_id: Uuid::new_v4(),
+        room_id: room,
+        event_seq: Seq(seq),
+        actor_user_id: Some(actor),
+        command_id: None,
+        occurred_at: String::new(),
+        payload: RoomEventBody::RoomUpdated {
+            name: "Room".into(),
+            archived: false,
+            announcement: Some(RoomAnnouncement {
+                text: Some("Test announcement".into()),
+                announcement_id: Some(Uuid::new_v4()),
+                managed: true,
+                notify,
+            }),
+            cover: None,
+        },
+    };
+    let incoming = pin(1, other, true);
+    let seen = cache.write(Seq(1), events(room, member, vec![incoming.clone()]))
+        .await.unwrap();
+    let summary = cache.rooms().await.unwrap().rooms.remove(0);
+    let current = summary.announcement.unwrap();
+    assert_eq!(seen.notices.len(), 1);
+    assert_eq!(seen.notices[0].kind, NoticeKind::Announcement(current.announcement_id.unwrap()));
+    assert!(seen.notices[0].message_id.is_none());
+    assert!(!current.notify);
+    assert_eq!(summary.head_message_seq, Seq(0));
+    assert!(cache.write(Seq(1), events(room, member, vec![incoming, pin(2, user, true), pin(3, other, false)]))
+        .await.unwrap().notices.is_empty());
+    let catch_up = Change::Events {
+        room_id: room,
+        membership_id: member,
+        events: vec![pin(4, other, true)],
+        read_state: None,
+        live: false,
+    };
+    assert!(cache.write(Seq(1), catch_up).await.unwrap().notices.is_empty());
+    cache.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn room_details_preserve_legacy_updates_and_persist_clear() {
     use ctalk_protocol::{RoomAnnouncement, RoomCover};
 
@@ -356,7 +412,7 @@ async fn room_details_preserve_legacy_updates_and_persist_clear() {
     let details = |text, jpeg| RoomEventBody::RoomUpdated {
         name: "fixture".into(),
         archived: false,
-        announcement: Some(RoomAnnouncement { text }),
+        announcement: Some(RoomAnnouncement { text, ..RoomAnnouncement::default() }),
         cover: Some(RoomCover { jpeg }),
     };
     let legacy = serde_json::from_str(
@@ -383,7 +439,8 @@ async fn room_details_preserve_legacy_updates_and_persist_clear() {
     assert_eq!(
         cache.rooms().await.unwrap().rooms[0].announcement,
         Some(RoomAnnouncement {
-            text: Some("Meeting".into())
+            text: Some("Meeting".into()),
+            ..RoomAnnouncement::default()
         })
     );
     assert_eq!(
@@ -395,7 +452,7 @@ async fn room_details_preserve_legacy_updates_and_persist_clear() {
 
     let mut latest = summary(room, member, 4);
     latest.name = "Latest room name".into();
-    latest.announcement = Some(RoomAnnouncement { text: None });
+    latest.announcement = Some(RoomAnnouncement { text: None, ..RoomAnnouncement::default() });
     latest.cover = Some(RoomCover { jpeg: None });
     cache
         .write(
@@ -428,7 +485,7 @@ async fn room_details_preserve_legacy_updates_and_persist_clear() {
     assert_eq!(rooms.rooms[0].cover, Some(RoomCover { jpeg: None }));
     assert_eq!(
         rooms.rooms[0].announcement,
-        Some(RoomAnnouncement { text: None })
+        Some(RoomAnnouncement { text: None, ..RoomAnnouncement::default() })
     );
     reopened.shutdown().await.unwrap();
 }

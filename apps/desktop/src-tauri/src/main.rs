@@ -55,7 +55,7 @@ enum DesktopUpdate {
         #[serde(rename = "roomId")]
         room_id: Uuid,
         #[serde(rename = "messageId")]
-        message_id: Uuid,
+        message_id: Option<Uuid>,
     },
     ClientUpdate {
         kind: &'static str,
@@ -603,6 +603,19 @@ async fn native_cached_directory(
     state: State<'_, Desktop>,
 ) -> CommandResult<Option<DirectorySnapshot>> {
     Ok(state.manager()?.cached_directory().await?)
+}
+
+#[tauri::command]
+async fn native_announcement_history(
+    window: tauri::WebviewWindow,
+    state: State<'_, Desktop>,
+    room_id: Uuid,
+    before: Option<Seq>,
+) -> CommandResult<ctalk_protocol::AnnouncementPage> {
+    if window.label() != "main" {
+        return Err(IpcError { code: "invalid_input", message: "채팅방에서 공지 이력을 열어 주세요.".into() });
+    }
+    Ok(state.manager()?.announcement_history(room_id, before).await?)
 }
 
 #[tauri::command]
@@ -1396,6 +1409,7 @@ fn main() {
             native_directory,
             native_cached_directory,
             native_set_avatar,
+            native_announcement_history,
             attachments::save_avatar_original,
             attachments::save_cover_original,
             attachments::profile_image,

@@ -2842,3 +2842,26 @@ mark.search-match {
   border: 0;
   padding: 0;
 }
+
+.room-announcement .announcement-notify {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.room-announcement-history {
+  display: grid;
+  gap: 12px;
+}
+.announcement-record {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.announcement-record header {
+  display: grid;
+  gap: 3px;
+}
+.announcement-record p,
+.room-announcement div > p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

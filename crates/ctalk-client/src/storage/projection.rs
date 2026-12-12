@@ -342,6 +342,21 @@ fn apply_events(
                 {
                     applied.notices.push(notice(tx, message, owner)?);
                 }
+                RoomEventBody::RoomUpdated { announcement: Some(announcement), .. } if announcement.notify => {
+                    if let (Some(actor), Some(announcement_id), Some(text)) =
+                        (event.actor_user_id, announcement.announcement_id, announcement.text.as_deref())
+                    {
+                        if actor != owner {
+                            applied.notices.push(NoticeDraft {
+                                message_id: None,
+                                message_seq: None,
+                                kind: NoticeKind::Announcement(announcement_id),
+                                sender: notice_sender(tx, id, actor)?,
+                                excerpt: text.chars().take(120).collect(),
+                            });
+                        }
+                    }
+                }
                 RoomEventBody::ReactionChanged {
                     message_id,
                     user_id,
@@ -362,7 +377,7 @@ fn apply_events(
                     });
                     if author == Some(owner) {
                         applied.notices.push(NoticeDraft {
-                            message_id: *message_id,
+                            message_id: Some(*message_id),
                             message_seq: None,
                             kind: NoticeKind::Reaction,
                             sender: notice_sender(tx, id, *user_id)?,
@@ -432,7 +447,7 @@ fn notice(tx: &Transaction<'_>, message: &MessageView, owner: Uuid) -> Result<No
         .or_else(|| message.poll.as_ref().map(|poll| poll.title.as_str()))
         .unwrap_or_default();
     Ok(NoticeDraft {
-        message_id: message.message_id,
+        message_id: Some(message.message_id),
         message_seq: Some(message.message_seq),
         kind,
         sender: notice_sender(tx, message.room_id, message.sender_id)?,
@@ -479,7 +494,10 @@ fn project(
                 summary.name = name.clone();
                 summary.archived = *archived;
                 if let Some(announcement) = announcement {
-                    summary.announcement = Some(announcement.clone());
+                    summary.announcement = Some(ctalk_protocol::RoomAnnouncement {
+                        notify: false,
+                        ..announcement.clone()
+                    });
                 }
                 if let Some(cover) = cover {
                     summary.cover = Some(cover.clone());

@@ -10,7 +10,7 @@ type Card = {
   roomName: string
   sender: string
   excerpt: string
-  kind: 'message' | 'mention' | 'reply' | 'reaction'
+  kind: 'message' | 'mention' | 'reply' | 'reaction' | 'announcement'
 }
 type Panel = { revision: number; cards: Card[] }
 
@@ -19,6 +19,7 @@ const descriptions = {
   mention: '나를 멘션했습니다',
   reply: '내 메시지에 답장했습니다',
   reaction: '내 메시지에 리액션을 달았습니다',
+  announcement: '새 공지를 등록했습니다',
 }
 
 function DesktopNotifications() {

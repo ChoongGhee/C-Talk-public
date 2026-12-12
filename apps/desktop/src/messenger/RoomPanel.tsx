@@ -3,7 +3,7 @@ import { X } from 'lucide-react'
 import { IconButton } from '../ui'
 
 export const roomPanelId = 'room-tool'
-export type RoomTool = 'members' | 'invite' | 'search'
+export type RoomTool = 'members' | 'invite' | 'search' | 'announcements'
 const titleId = roomPanelId + '-title'
 
 export function RoomPanel({ title, panelRef, close, children }: {

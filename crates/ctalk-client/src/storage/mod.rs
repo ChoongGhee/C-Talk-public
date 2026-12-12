@@ -78,7 +78,7 @@ pub(crate) struct Applied {
 
 #[derive(Debug)]
 pub(crate) struct NoticeDraft {
-    pub message_id: Uuid,
+    pub message_id: Option<Uuid>,
     pub message_seq: Option<Seq>,
     pub kind: crate::NoticeKind,
     pub sender: String,

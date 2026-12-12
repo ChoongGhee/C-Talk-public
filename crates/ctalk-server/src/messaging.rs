@@ -1,4 +1,5 @@
 use crate::{
+    announcements,
     auth::{self, timestamp},
     http::{bearer, error_body, ApiError},
     messages, rooms,
@@ -206,8 +207,19 @@ async fn apply(
         }
         match body {
             RoomRename { name } => (rooms::rename(db, &room, owner, name).await?, vec![]),
-            RoomAnnouncementSet { text } => (
-                rooms::set_announcement(db, &room, owner, text.as_deref()).await?,
+            RoomAnnouncementSet { text } => {
+                let event = match text {
+                    Some(text) => announcements::pin(db, &room, actor, Some(text), None, false).await?,
+                    None => announcements::unpin(db, &room, actor, owner, None).await?,
+                };
+                (event, vec![])
+            }
+            RoomAnnouncementPin { text, source_message_id, notify } => (
+                announcements::pin(db, &room, actor, text.as_deref(), *source_message_id, *notify).await?,
+                vec![],
+            ),
+            RoomAnnouncementUnpin { announcement_id } => (
+                announcements::unpin(db, &room, actor, owner, Some(*announcement_id)).await?,
                 vec![],
             ),
             RoomCoverSet { jpeg } => (

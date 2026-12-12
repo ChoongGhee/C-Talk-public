@@ -12,9 +12,9 @@ import { useChat } from './store'
 
 type RoomAction = ReturnType<typeof useRoomAction>
 
-type RoomAttempts = Map<string, TrackedCommand>
+export type RoomAttempts = Map<string, TrackedCommand>
 
-function useRoomAction(
+export function useRoomAction(
   done: (roomId: string | null, command: TrackedCommand) => void,
   attempts?: RoomAttempts, key = '', send = nativeChat.track,
 ) {
@@ -59,7 +59,7 @@ function useRoomAction(
   return { attempt, busy, error, run }
 }
 
-function ActionStatus({ action, online, label }: { action: RoomAction; online: boolean; label?: string }) {
+export function ActionStatus({ action, online, label }: { action: RoomAction; online: boolean; label?: string }) {
   return <>
     {action.error && <p role="alert">{label && label + ' · '}{action.error}</p>}
     {action.busy && <p role="status">{label && label + ' · '}서버 응답을 기다리는 중입니다.</p>}
@@ -286,46 +286,6 @@ export function RoomLeave({ room, attempts, close }: { room: Room; attempts: Roo
       </div>}
     </form>
   </Modal>
-}
-
-export function RoomAnnouncementEditor({ room, attempts, close }: { room: Room; attempts: RoomAttempts; close: () => void }) {
-  const key = 'announcement:' + room.id
-  const field = useId()
-  const online = useChat((state) => state.online)
-  const current = room.announcement?.text ?? ''
-  const [text, setText] = useState(() => {
-    const pending = attempts.get(key)
-    return pending?.kind === 'room.announcement.set' && typeof pending.data.text === 'string' ? pending.data.text : current
-  })
-  const input = useRef<HTMLTextAreaElement>(null)
-  const action = useRoomAction(close, attempts, key)
-  useEffect(() => { input.current?.focus({ preventScroll: true }) }, [])
-  const value = text.trim()
-  const tooLong = new TextEncoder().encode(value).length > 4096
-  const ready = online && !action.attempt && !action.busy
-  function change(text: string | null) {
-    if (ready) void action.run(trackedCommand(room.id, 'room.announcement.set', { text }))
-  }
-  return <form className="native-dialog room-announcement" aria-label="채팅방 공지 편집" onSubmit={(event) => {
-    event.preventDefault()
-    if (value && value !== current && !tooLong) change(value)
-  }} onKeyDown={(event) => {
-    if (event.key === 'Escape' && !event.nativeEvent.isComposing && !action.busy) {
-      event.stopPropagation()
-      close()
-    }
-  }}>
-    <label htmlFor={field}>공지 내용</label>
-    <textarea id={field} ref={input} rows={3} value={text} readOnly={Boolean(action.attempt)}
-      onChange={(event) => setText(event.target.value)} />
-    {tooLong && <p className="error" role="alert">공지는 4,096바이트 이하로 작성해 주세요.</p>}
-    <ActionStatus action={action} online={online} />
-    {!action.attempt && <div className="group-actions">
-      <button className="primary" disabled={!ready || !value || tooLong || value === current}>공지 저장</button>
-      {current && <button type="button" className="secondary" disabled={!ready} onClick={() => change(null)}>공지 해제</button>}
-      <button type="button" className="secondary" onClick={close}>취소</button>
-    </div>}
-  </form>
 }
 
 type LocalCoverCommand = TrackedCommand & { original?: File }

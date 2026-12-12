@@ -14,7 +14,7 @@ export type Room = {
   kind?: 'direct' | 'group'
   selfChat?: boolean
   archived?: boolean
-  announcement?: { text: string | null }
+  announcement?: { text: string | null; announcementId?: string; managed?: boolean }
   cover?: { jpeg: string | null }
   everyoneMentions?: boolean
   headMessageSeq?: string
@@ -94,7 +94,7 @@ export type Update =
   | { kind: 'connection'; online: boolean }
   | { kind: 'resumed' }
 
-export type OpenMessageUpdate = { kind: 'open_message'; roomId: string; messageId: string }
+export type OpenMessageUpdate = { kind: 'open_message'; roomId: string; messageId: string | null }
 type DesktopUpdate = Update | NetworkUpdate | OpenMessageUpdate | { kind: 'client_update'; version: string | null }
 
 export const messenger = {

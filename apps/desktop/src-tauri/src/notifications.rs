@@ -81,7 +81,7 @@ pub(super) fn start(app: &AppHandle, manager: Arc<SessionManager>) {
                     Ok(notice) => {
                         if batch.is_empty() { flush.reset(); }
                         batch.retain(|previous| previous.room_id != notice.room_id
-                            || (previous.kind == NoticeKind::Reaction) != (notice.kind == NoticeKind::Reaction));
+                            || notice_class(previous.kind) != notice_class(notice.kind));
                         batch.push_front(notice);
                         batch.truncate(BATCH_LIMIT);
                     }
@@ -110,6 +110,14 @@ pub(super) fn start(app: &AppHandle, manager: Arc<SessionManager>) {
             }
         }
     });
+}
+
+fn notice_class(kind: NoticeKind) -> u8 {
+    match kind {
+        NoticeKind::Reaction => 1,
+        NoticeKind::Announcement(_) => 2,
+        _ => 0,
+    }
 }
 
 fn receive(app: &AppHandle, batch: VecDeque<CommittedNotice>) {
@@ -163,6 +171,7 @@ fn receive(app: &AppHandle, batch: VecDeque<CommittedNotice>) {
             NoticeKind::Mention => "mention",
             NoticeKind::Reply => "reply",
             NoticeKind::Reaction => "reaction",
+            NoticeKind::Announcement(_) => "announcement",
         };
         if has_taskbar && notice.kind != NoticeKind::Reaction {
             if let Some(through) = notice.message_seq {

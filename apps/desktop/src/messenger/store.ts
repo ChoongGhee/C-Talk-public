@@ -284,6 +284,8 @@ export const useChat = create<Store>((set, get) => ({
         }))
       if (old?.name === room.name && old.kind === room.kind && old.archived === room.archived
         && old.selfChat === selfChat && sameReads && old.announcement?.text === room.announcement?.text
+        && old.announcement?.announcementId === room.announcement?.announcementId
+        && old.announcement?.managed === room.announcement?.managed
         && old.cover?.jpeg === room.cover?.jpeg
         && old.everyoneMentions === room.everyoneMentions
         && old.headMessageSeq === room.headMessageSeq && old.lastReadMessageSeq === lastReadMessageSeq) return old

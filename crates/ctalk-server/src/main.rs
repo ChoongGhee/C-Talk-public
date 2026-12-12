@@ -1,4 +1,5 @@
 mod admin;
+mod announcements;
 mod attachments;
 mod auth;
 mod diagnostics;

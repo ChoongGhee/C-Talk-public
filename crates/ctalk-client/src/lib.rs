@@ -132,6 +132,7 @@ pub enum NoticeKind {
     Mention,
     Reply,
     Reaction,
+    Announcement(Uuid),
 }
 
 #[derive(Clone, Debug)]
@@ -139,7 +140,7 @@ pub struct CommittedNotice {
     pub session_id: Uuid,
     pub room_id: Uuid,
     pub membership_id: Uuid,
-    pub message_id: Uuid,
+    pub message_id: Option<Uuid>,
     pub message_seq: Option<Seq>,
     pub kind: NoticeKind,
     pub sender: String,
@@ -245,12 +246,25 @@ impl SessionManager {
                 !rooms.rooms.iter().any(|room| {
                     room.room_id == notice.room_id && room.membership_id == notice.membership_id
                         && notice.message_seq.is_none_or(|seq| seq > room.read_state.last_read_message_seq)
+                        && match notice.kind {
+                            NoticeKind::Announcement(id) => room.announcement.as_ref()
+                                .and_then(|announcement| announcement.announcement_id) == Some(id),
+                            _ => true,
+                        }
                 })
             })
     }
 
     pub fn snapshot(&self) -> Snapshot {
         self.state.borrow().clone()
+    }
+
+    pub async fn announcement_history(
+        &self, room: Uuid, before: Option<Seq>,
+    ) -> Result<ctalk_protocol::AnnouncementPage, ClientError> {
+        let session = self.ready_session(false).await?;
+        let result = self.api.announcement_history(&session.session_token, room, before).await?;
+        self.finish_session(session.session_id, result)
     }
 
     pub async fn cached_messages(

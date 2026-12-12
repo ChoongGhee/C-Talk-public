@@ -334,6 +334,7 @@ fn apply(
                     archived: room.archived,
                     announcement: Some(RoomAnnouncement {
                         text: room.announcement.clone(),
+                        ..RoomAnnouncement::default()
                     }),
                     cover: None,
                 },

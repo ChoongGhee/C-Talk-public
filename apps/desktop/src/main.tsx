@@ -71,7 +71,7 @@ function App() {
     if (!account || !useChat.getState().rooms.some((room) => room.id === roomId)) return
     void (async () => {
       await useChat.getState().select(roomId)
-      if (useChat.getState().user?.id !== account || useChat.getState().roomId !== roomId) return
+      if (!messageId || useChat.getState().user?.id !== account || useChat.getState().roomId !== roomId) return
       let found = false
       try { found = await useChat.getState().goToMessage(roomId, messageId) }
       catch { /* Keep the locally loaded room if context cannot be retrieved. */ }

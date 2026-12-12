@@ -11,7 +11,7 @@ use axum::{
     Json,
 };
 use ctalk_protocol::{
-    normalize_announcement, DirectRoomQuery, ErrorCode as Code, MemberReadCursor, MemberView,
+    DirectRoomQuery, ErrorCode as Code, MemberReadCursor, MemberView,
     ReadState, RoomAnnouncement, RoomCover, RoomEventBody, RoomKind, RoomRole, RoomSummary, Rooms,
     Seq, UserView,
 };
@@ -66,6 +66,7 @@ pub struct Summary {
     self_chat: bool,
     name: String,
     announcement: Option<String>,
+    announcement_id: Option<Uuid>,
     cover_jpeg: Option<String>,
     archived: bool,
     membership_id: Uuid,
@@ -84,7 +85,7 @@ pub async fn summaries(
 ) -> Result<Vec<Summary>, ApiError> {
     Ok(sqlx::query_as::<_, Summary>(
         "SELECT r.room_id, r.kind = 'direct' AS direct, COALESCE(r.direct_low=r.direct_high,false) AS self_chat,
-                r.name, r.announcement, r.cover_jpeg, r.archived_at IS NOT NULL AS archived,
+                r.name, r.announcement, current_announcement.announcement_id, r.cover_jpeg, r.archived_at IS NOT NULL AS archived,
                 m.membership_id, r.last_event_seq, r.last_message_seq, r.min_retained_event_seq,
                 COALESCE(rd.last_read_message_seq,0) AS last_read,
                 (SELECT count(*) FROM messages msg WHERE msg.room_id = r.room_id
@@ -98,6 +99,7 @@ pub async fn summaries(
                  WHERE member.room_id=r.room_id AND member.left_at IS NULL) AS member_reads
          FROM room_members m JOIN rooms r USING (room_id)
          LEFT JOIN read_states rd USING (room_id,user_id,membership_id)
+         LEFT JOIN room_announcements current_announcement ON current_announcement.room_id=r.room_id AND current_announcement.active
          WHERE m.user_id = $1 AND m.left_at IS NULL
            AND ($2::uuid[] IS NULL OR r.room_id = ANY($2)) ORDER BY r.name,r.room_id",
     ).bind(user).bind(rooms).fetch_all(db).await?)
@@ -118,8 +120,11 @@ impl Summary {
             },
             self_chat: self.self_chat,
             name: self.name,
-            announcement: (!self.direct).then_some(RoomAnnouncement {
+            announcement: Some(RoomAnnouncement {
                 text: self.announcement,
+                announcement_id: self.announcement_id,
+                managed: true,
+                notify: false,
             }),
             cover: (!self.direct).then_some(RoomCover {
                 jpeg: self.cover_jpeg,
@@ -309,35 +314,6 @@ pub async fn rename(
         announcement: None,
         cover: None,
     }))
-}
-
-pub async fn set_announcement(
-    db: &mut PgConnection,
-    room: &Room,
-    owner: bool,
-    text: Option<&str>,
-) -> Result<Option<RoomEventBody>, ApiError> {
-    if room.direct || !owner {
-        return Err(ApiError(Code::Forbidden));
-    }
-    let text = normalize_announcement(text).map_err(ApiError)?;
-    let updated = sqlx::query(
-        "UPDATE rooms SET announcement=$2 WHERE room_id=$1 AND announcement IS DISTINCT FROM $2",
-    )
-    .bind(room.room_id)
-    .bind(text)
-    .execute(db)
-    .await?;
-    Ok(
-        (updated.rows_affected() > 0).then(|| RoomEventBody::RoomUpdated {
-            name: room.name.clone(),
-            archived: room.archived,
-            announcement: Some(RoomAnnouncement {
-                text: text.map(str::to_owned),
-            }),
-            cover: None,
-        }),
-    )
 }
 
 pub async fn set_cover(
