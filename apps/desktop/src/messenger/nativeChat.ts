@@ -9,7 +9,7 @@ export type RoomPreview = {
   roomId: string
   peerUserId: string | null
   peerName: string | null
-  latestMessage: { createdAt: string; kind: 'text' | 'poll' | 'deleted'; text: string | null } | null
+  latestMessage: { createdAt: string; editedAt?: string | null; kind: 'text' | 'poll' | 'deleted'; text: string | null } | null
 }
 
 type Poll = { title: string; options: { optionId: string; label: string }[]; votes: { userId: string; optionId: string }[]

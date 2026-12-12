@@ -200,7 +200,8 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
         const old = previous[item.roomId]
         const last = item.latestMessage
         return [item.roomId, old && old.peerUserId === item.peerUserId && old.peerName === item.peerName
-          && old.latestMessage?.createdAt === last?.createdAt && old.latestMessage?.kind === last?.kind
+          && old.latestMessage?.createdAt === last?.createdAt && old.latestMessage?.editedAt === last?.editedAt
+          && old.latestMessage?.kind === last?.kind
           && old.latestMessage?.text === last?.text ? old : item]
       }))
       if (Object.keys(previous).length === items.length && items.every((item) => next[item.roomId] === previous[item.roomId])) return

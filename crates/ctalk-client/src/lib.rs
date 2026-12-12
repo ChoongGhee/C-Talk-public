@@ -77,6 +77,7 @@ pub struct RoomPreview {
 #[serde(rename_all = "camelCase")]
 pub struct RoomPreviewMessage {
     pub created_at: String,
+    pub edited_at: Option<String>,
     pub kind: ctalk_protocol::MessageKind,
     pub text: Option<String>,
 }

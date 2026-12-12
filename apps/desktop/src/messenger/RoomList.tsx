@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent, type RefObject } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type RefObject } from 'react'
 import { ArrowLeft, Bell, BellOff, Check, ChevronRight, Ellipsis, FileInput, Folder, FolderPlus, Hash, Layers2, ListFilter, LockKeyhole, LogOut, MessageCircle, Pencil, Plus, Star, Trash2, Users, X } from 'lucide-react'
 import { ContextMenu, MenuItem, useContextMenu, type MenuAnchor } from '../ContextMenu'
 import { IconButton, Modal, SearchField } from '../ui'
@@ -6,12 +6,15 @@ import { avatarJpegPrefix } from './Avatar'
 import { errorMessage, type Room } from './bridge'
 import { desktopSettings } from './DesktopSettings'
 import type { RoomPreview } from './nativeChat'
-import { useRoomOrganization, type RoomFolder, type RoomOrganization } from './roomOrganization'
+import {
+  insertRoom, orderedFolderRooms, placeRoomInFolder, useRoomOrganization,
+  type RoomFolder, type RoomInsertion, type RoomOrganization,
+} from './roomOrganization'
 import { useChat } from './store'
 
 export function RoomIcon({ room }: { room: Room }) {
   if (room.kind === 'group' && room.cover?.jpeg)
-    return <img className="room-icon room-cover-image" src={avatarJpegPrefix + room.cover.jpeg} alt="" />
+    return <img className="room-icon room-cover-image" src={avatarJpegPrefix + room.cover.jpeg} alt="" draggable={false} />
   const [color, Icon] = room.kind === 'direct' ? ['green', Users]
     : room.id === 'brand' ? ['purple', Hash]
     : room.id === 'product' ? ['blue', Layers2]
@@ -23,12 +26,15 @@ const clock = new Intl.DateTimeFormat('ko', { hour: 'numeric', minute: '2-digit'
 const date = new Intl.DateTimeFormat('ko', { month: 'numeric', day: 'numeric' })
 
 const RoomRow = memo(function RoomRow({
-  room, preview, unread, current, onSelect, onMenu,
+  room, preview, unread, current, draggable, dragging, insertion, onSelect, onMenu,
 }: {
   room: Room
   preview?: RoomPreview
   unread: number
   current: boolean
+  draggable: boolean
+  dragging: boolean
+  insertion?: RoomInsertion['side']
   onSelect: (roomId: string) => void
   onMenu: (event: MouseEvent<HTMLButtonElement> | KeyboardEvent<HTMLButtonElement>, roomId: string) => void
 }) {
@@ -41,6 +47,7 @@ const RoomRow = memo(function RoomRow({
     : latest?.kind === 'poll' ? '투표: ' + (latest.text ?? '')
     : latest?.text
   return <button type="button" className={'room-row' + (current ? ' current' : '')}
+    draggable={draggable} data-room-id={room.id} data-dragging={dragging || undefined} data-drop-insertion={insertion}
     aria-current={current ? 'true' : undefined} onClick={() => onSelect(room.id)}
     onContextMenu={(event) => onMenu(event, room.id)} onKeyDown={(event) => onMenu(event, room.id)}>
     <RoomIcon room={room} />
@@ -102,15 +109,13 @@ function RoomRowMenu({ room, anchor, close, select, leave, organization }: {
         aria-label={folder.id === folderId ? folder.name + ' · 현재 폴더' : folder.name}
         onClick={() => {
           dismiss(true)
-          void save({ ...preferences, folderByRoom: { ...preferences.folderByRoom, [room.id]: folder.id } })
+          void save(placeRoomInFolder(preferences, room.id, folder.id))
         }}>
         {folder.id === folderId ? <Check size={15} /> : <Folder size={15} />}<span>{folder.name}</span>
       </MenuItem>)}
       {folderId && <MenuItem disabled={busy} onClick={() => {
-        const folderByRoom = { ...preferences.folderByRoom }
-        delete folderByRoom[room.id]
         dismiss(true)
-        void save({ ...preferences, folderByRoom })
+        void save(placeRoomInFolder(preferences, room.id))
       }}><X size={15} />폴더에서 빼기</MenuItem>}
     </>}
   </ContextMenu>
@@ -141,19 +146,37 @@ function RoomRowMenu({ room, anchor, close, select, leave, organization }: {
 type ListMenu = { kind: 'room' | 'folder'; id: string }
 type FolderEditor = { id?: string; name: string; trigger: HTMLElement }
 
-function arrangeRooms(rooms: Room[], preferences?: RoomOrganization) {
-  const favorites = new Set(preferences?.favorites)
-  const folders = new Map(preferences?.folders.map(({ id }) => [id, [] as Room[]]))
-  const starred: Room[] = []
-  const others: Room[] = []
-  for (const room of rooms) {
-    const folder = folders.get(preferences?.folderByRoom[room.id] ?? '')
-    if (favorites.has(room.id)) starred.push(room)
-    else if (folder) folder.push(room)
-    else others.push(room)
+function arrangeRooms(rooms: Room[], previews: Record<string, RoomPreview>, preferences?: RoomOrganization) {
+  const byId = new Map(rooms.map((room) => [room.id, room]))
+  const resolve = (ids: string[]) => ids.flatMap((id) => {
+    const room = byId.get(id)
+    return room ? [room] : []
+  })
+  const favorites = preferences?.favorites ?? []
+  const starred = resolve(favorites)
+  const placed = new Set(favorites)
+  const folders = new Map<string, Room[]>()
+  if (preferences) {
+    for (const { id } of preferences.folders) {
+      const members = orderedFolderRooms(preferences, id).filter((roomId) => !placed.has(roomId))
+      folders.set(id, resolve(members))
+      for (const roomId of members) placed.add(roomId)
+    }
   }
+  const others = rooms.filter(({ id }) => !placed.has(id)).map((room) => {
+    const message = previews[room.id]?.latestMessage
+    const created = Date.parse(message?.createdAt ?? '')
+    const edited = Date.parse(message?.editedAt ?? '')
+    return { room, activity: Math.max(
+      Number.isFinite(created) ? created : -Infinity,
+      Number.isFinite(edited) ? edited : -Infinity,
+    ) }
+  }).sort((a, b) => a.activity === b.activity ? 0 : b.activity - a.activity).map(({ room }) => room)
   return { starred, folders, others }
 }
+
+const roomDragType = 'application/x-ctalk-room'
+type RoomDrop = { section: string; insertion?: RoomInsertion }
 
 export const RoomList = memo(function RoomList({ previews, select, leave, createGroup, importHistory, searchRef, hasPeer }: {
   previews: Record<string, RoomPreview>
@@ -175,6 +198,8 @@ export const RoomList = memo(function RoomList({ previews, select, leave, create
   const [filter, setFilter] = useState(false)
   const [editor, setEditor] = useState<FolderEditor | null>(null)
   const [remove, setRemove] = useState<RoomFolder | null>(null)
+  const [dragged, setDragged] = useState<string>()
+  const [dropTarget, setDropTarget] = useState<RoomDrop>()
   const menu = useContextMenu<ListMenu>()
   const openMenu = menu.open
   const roomMenu = useCallback((event: MouseEvent<HTMLButtonElement> | KeyboardEvent<HTMLButtonElement>, id: string) => {
@@ -186,11 +211,70 @@ export const RoomList = memo(function RoomList({ previews, select, leave, create
       && (previews[room.id]?.peerName ?? room.name).toLocaleLowerCase('ko').includes(term))
   }, [rooms, unread, previews, filter, query])
   const searching = Boolean(query.trim() || filter)
-  const sections = useMemo(() => arrangeRooms(visible, searching ? undefined : preferences), [visible, searching, preferences])
+  const sections = useMemo(() => arrangeRooms(visible, previews, searching ? undefined : preferences),
+    [visible, previews, searching, preferences])
+  const canArrange = Boolean(preferences && !busy && !searching)
   const menuRoom = menu.target?.value.kind === 'room' ? visible.find(({ id }) => id === menu.target?.value.id) : undefined
   const menuFolder = menu.target?.value.kind === 'folder' ? preferences?.folders.find(({ id }) => id === menu.target?.value.id) : undefined
-  const rows = (items: Room[]) => items.map((room) => <RoomRow key={room.id} room={room} preview={previews[room.id]}
-    unread={unread[room.id] ?? 0} current={!hasPeer && roomId === room.id} onSelect={select} onMenu={roomMenu} />)
+  const rows = (items: Room[], section: string) => items.map((room) => <RoomRow key={room.id} room={room} preview={previews[room.id]}
+    unread={unread[room.id] ?? 0} current={!hasPeer && roomId === room.id} onSelect={select} onMenu={roomMenu}
+    draggable={canArrange} dragging={dragged === room.id}
+    insertion={dropTarget?.section === section && dropTarget.insertion?.roomId === room.id ? dropTarget.insertion.side : undefined} />)
+
+  function startDrag(event: DragEvent<HTMLDivElement>) {
+    const row = (event.target as HTMLElement).closest<HTMLButtonElement>('.room-row')
+    if (!canArrange || !row?.draggable || !row.dataset.roomId) return
+    event.dataTransfer.setData(roomDragType, row.dataset.roomId)
+    event.dataTransfer.effectAllowed = 'move'
+    setDragged(row.dataset.roomId)
+  }
+
+  function targetFor(event: DragEvent<HTMLDivElement>): RoomDrop | undefined {
+    if (!canArrange || !dragged || !event.dataTransfer.types.includes(roomDragType)) return
+    const target = event.target as HTMLElement
+    const section = target.closest<HTMLElement>('[data-room-section]')?.dataset.roomSection
+    if (!section) return
+    const row = target.closest<HTMLElement>('.room-row')
+    if (section === 'general' || !row?.dataset.roomId) return { section }
+    const bounds = row.getBoundingClientRect()
+    const side = event.clientY < bounds.top + bounds.height / 2 ? 'before' : 'after'
+    return { section, insertion: { roomId: row.dataset.roomId, side } }
+  }
+
+  function showDrop(event: DragEvent<HTMLDivElement>) {
+    const target = targetFor(event)
+    if (target) {
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'move'
+    }
+    setDropTarget((current) => current?.section === target?.section
+      && current?.insertion?.roomId === target?.insertion?.roomId
+      && current?.insertion?.side === target?.insertion?.side ? current : target)
+  }
+
+  function clearDrag() {
+    setDragged(undefined)
+    setDropTarget(undefined)
+  }
+
+  function dropRoom(event: DragEvent<HTMLDivElement>) {
+    const target = targetFor(event)
+    const id = event.dataTransfer.getData(roomDragType)
+    clearDrag()
+    if (!target || !preferences || id !== dragged) return
+    event.preventDefault()
+    if (target.insertion?.roomId === id) return
+    if (target.section === 'favorites') {
+      void save({ ...preferences, favorites: insertRoom(preferences.favorites, id, target.insertion) })
+    } else {
+      const folderId = preferences.folders.find(({ id: folder }) => folder === target.section)?.id
+      if (!folderId && target.section !== 'general') return
+      const placed = placeRoomInFolder(preferences, id, folderId, target.insertion)
+      void save({ ...placed, favorites: placed.favorites.filter((favorite) => favorite !== id) })
+    }
+  }
+
+  const dropActive = (section: string) => dropTarget?.section === section && !dropTarget.insertion || undefined
 
   function closeEditor() {
     editor?.trigger.focus({ preventScroll: true })
@@ -221,7 +305,9 @@ export const RoomList = memo(function RoomList({ previews, select, leave, create
   async function removeFolder(folder: RoomFolder) {
     if (!preferences) return
     const folderByRoom = Object.fromEntries(Object.entries(preferences.folderByRoom).filter(([, id]) => id !== folder.id))
-    if (await save({ ...preferences, folderByRoom, folders: preferences.folders.filter(({ id }) => id !== folder.id) })) {
+    const folderOrder = { ...preferences.folderOrder }
+    delete folderOrder[folder.id]
+    if (await save({ ...preferences, folderByRoom, folderOrder, folders: preferences.folders.filter(({ id }) => id !== folder.id) })) {
       setRemove(null)
       searchRef.current?.focus({ preventScroll: true })
     }
@@ -245,11 +331,15 @@ export const RoomList = memo(function RoomList({ previews, select, leave, create
       {importHistory && <button type="button" className="secondary room-history-import" disabled={!online}
         onClick={importHistory}><FileInput size={15} aria-hidden="true" />대화 이력 가져오기</button>}
     </div>
-    <div className="room-groups">
+    <div className="room-groups" onDragStart={startDrag} onDragOver={showDrop} onDrop={dropRoom} onDragEnd={clearDrag}
+      onDragLeave={(event) => {
+        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropTarget(undefined)
+      }}>
       {error && !remove && <p className="error" role="alert">{error}</p>}
       {editor && !editor.id && editForm}
-      {sections.starred.length > 0 && <section className="room-section" aria-label="즐겨찾기">
-        <h3 className="group-title"><Star size={14} />즐겨찾기</h3>{rows(sections.starred)}
+      {sections.starred.length > 0 && <section className="room-section" aria-label="즐겨찾기"
+        data-room-section="favorites" data-drop-active={dropActive('favorites')}>
+        <h3 className="group-title"><Star size={14} />즐겨찾기</h3>{rows(sections.starred, 'favorites')}
       </section>}
       {!searching && preferences?.folders.map((folder) => {
         const roomsInFolder = sections.folders.get(folder.id) ?? []
@@ -257,7 +347,8 @@ export const RoomList = memo(function RoomList({ previews, select, leave, create
         const open = !folder.collapsed
         const folderMenu = (event: MouseEvent<HTMLButtonElement> | KeyboardEvent<HTMLButtonElement>) =>
           openMenu(event, { kind: 'folder', id: folder.id })
-        return <section className="room-section" key={folder.id} aria-label={folder.name}>
+        return <section className="room-section" key={folder.id} aria-label={folder.name}
+          data-room-section={folder.id} data-drop-active={dropActive(folder.id)}>
           <div className="room-folder-heading">
             <button type="button" className="group-title" aria-expanded={open} aria-controls={'folder-' + folder.id}
               disabled={busy} title={folder.name} onContextMenu={folderMenu} onKeyDown={folderMenu}
@@ -271,13 +362,14 @@ export const RoomList = memo(function RoomList({ previews, select, leave, create
           </div>
           {editor?.id === folder.id && editForm}
           <div id={'folder-' + folder.id} hidden={!open} className="room-folder-content">
-            {open && (roomsInFolder.length ? rows(roomsInFolder) : <p className="room-folder-empty">대화방이 없습니다.</p>)}
+            {open && (roomsInFolder.length ? rows(roomsInFolder, folder.id) : <p className="room-folder-empty">대화방이 없습니다.</p>)}
           </div>
         </section>
       })}
-      {sections.others.length > 0 && <section className="room-section" aria-label="대화방 목록">
-        {!searching && (sections.starred.length > 0 || Boolean(preferences?.folders.length)) && <h3 className="group-title">대화방</h3>}
-        {rows(sections.others)}
+      {(sections.others.length > 0 || dragged && !searching) && <section className="room-section" aria-label="대화방 목록"
+        data-room-section="general" data-drop-active={dropActive('general')}>
+        {!searching && (!sections.others.length || sections.starred.length > 0 || Boolean(preferences?.folders.length)) && <h3 className="group-title">대화방</h3>}
+        {rows(sections.others, 'general')}
       </section>}
       {!visible.length && <p className="empty" role="status">{query.trim() ? '검색 결과가 없습니다.'
         : filter ? '읽지 않은 대화방이 없습니다.' : '표시할 대화방이 없습니다.'}</p>}

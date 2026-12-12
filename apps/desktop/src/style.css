@@ -701,6 +701,20 @@ kbd {
 .room-row:active {
   background: var(--fill);
 }
+.room-row[data-dragging] {
+  opacity: 0.55;
+}
+.room-section[data-drop-active] {
+  border-radius: var(--row-radius);
+  background: var(--tint);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.room-row[data-drop-insertion='before'] {
+  box-shadow: inset 0 2px var(--accent);
+}
+.room-row[data-drop-insertion='after'] {
+  box-shadow: inset 0 -2px var(--accent);
+}
 .room-row-copy {
   flex: 1;
   min-width: 0;

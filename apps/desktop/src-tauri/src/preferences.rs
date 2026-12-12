@@ -60,9 +60,10 @@ pub(super) struct DownloadedAttachment {
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct RoomListPreferences {
-    favorites: BTreeSet<Uuid>,
+    favorites: Vec<Uuid>,
     folders: Vec<RoomFolder>,
     folder_by_room: BTreeMap<Uuid, Uuid>,
+    folder_order: BTreeMap<Uuid, Vec<Uuid>>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -79,7 +80,13 @@ impl RoomListPreferences {
         self.folders.iter().all(|folder| {
             let name = folder.name.trim();
             !name.is_empty() && name.encode_utf16().count() <= 40 && folders.insert(folder.id)
-        }) && self.folder_by_room.values().all(|id| folders.contains(id))
+        }) && self.favorites.iter().collect::<BTreeSet<_>>().len() == self.favorites.len()
+            && self.folder_by_room.values().all(|id| folders.contains(id))
+            && self.folder_order.iter().all(|(folder, rooms)| {
+                folders.contains(folder)
+                    && rooms.iter().collect::<BTreeSet<_>>().len() == rooms.len()
+                    && rooms.iter().all(|room| self.folder_by_room.get(room) == Some(folder))
+            })
     }
 }
 
@@ -356,19 +363,33 @@ mod tests {
     fn room_lists_survive_reopening_legacy_settings_and_stay_per_account() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(FILE);
-        fs::write(&path, r#"{"options":{"showTray":false}}"#).unwrap();
-        let store = Preferences::read(Some(path.clone()));
         let account = Uuid::new_v4();
-        let room = Uuid::new_v4();
+        let room = Uuid::from_u128(2);
+        let other_room = Uuid::from_u128(1);
         let folder = Uuid::new_v4();
+        let legacy = serde_json::json!({
+            "options": { "showTray": false },
+            "roomLists": {
+                (account.to_string()): { "favorites": [other_room, room] }
+            }
+        });
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let store = Preferences::read(Some(path.clone()));
+        {
+            let saved = store.saved.lock().unwrap();
+            let organization = &saved.room_lists[&account];
+            assert_eq!(organization.favorites, vec![other_room, room]);
+            assert!(organization.folder_order.is_empty());
+        }
         let organization = RoomListPreferences {
-            favorites: BTreeSet::from([room]),
+            favorites: vec![room, other_room],
             folders: vec![RoomFolder {
                 id: folder,
                 name: "업무".into(),
                 collapsed: true,
             }],
-            folder_by_room: BTreeMap::from([(room, folder)]),
+            folder_by_room: BTreeMap::from([(room, folder), (other_room, folder)]),
+            folder_order: BTreeMap::from([(folder, vec![room, other_room])]),
         };
         assert!(organization.valid());
         store
@@ -381,9 +402,10 @@ mod tests {
         let saved = reopened.saved.lock().unwrap();
         assert!(!saved.options.show_tray);
         let organization = &saved.room_lists[&account];
-        assert!(organization.favorites.contains(&room));
+        assert_eq!(organization.favorites, vec![room, other_room]);
         assert!(organization.folders[0].collapsed);
         assert_eq!(organization.folder_by_room[&room], folder);
+        assert_eq!(organization.folder_order[&folder], vec![room, other_room]);
         assert!(!saved.room_lists.contains_key(&Uuid::new_v4()));
     }
 }

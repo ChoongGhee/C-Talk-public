@@ -365,6 +365,7 @@ impl Cache {
                         };
                         RoomPreviewMessage {
                             created_at: message.created_at,
+                            edited_at: message.edited_at,
                             kind: message.kind,
                             text: text.map(|text| text.chars().take(160).collect()),
                         }
