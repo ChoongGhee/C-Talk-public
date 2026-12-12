@@ -1088,6 +1088,7 @@ aside.room-announcement > p {
   flex: 1;
 }
 .message {
+  --message-avatar-size: 40px;
   position: relative;
   display: flex;
   align-items: flex-start;
@@ -1104,14 +1105,28 @@ aside.room-announcement > p {
 .message.group-continues {
   padding-bottom: 2px;
 }
-.message.grouped:not(.own)::before {
+.message.grouped:not(.own)::before,
+.message.grouped.own::after {
   content: '';
-  flex: 0 0 31px;
+  flex: 0 0 var(--message-avatar-size);
 }
-.message > .avatar {
-  width: 31px;
-  height: 31px;
-  border: 1px solid #80808014;
+.message-avatar {
+  flex: 0 0 var(--message-avatar-size);
+  inline-size: var(--message-avatar-size);
+  block-size: var(--message-avatar-size);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+}
+.own > .message-avatar,
+.message.grouped.own::after {
+  order: 1;
+}
+.message-avatar > .avatar {
+  display: grid;
+  inline-size: 100%;
+  block-size: 100%;
 }
 .msg-content {
   min-width: 0;
@@ -2449,9 +2464,11 @@ mark.search-match {
 .reply-quote:not(:disabled):hover {
   color: var(--accent);
 }
-.message.highlighted {
-  box-shadow: inset 0 0 0 1px var(--accent);
-  background: var(--tint);
+.message-surface.highlighted > :is(.bubble, .emoji-content, .poll-card),
+.message-surface.highlighted > .message-media > .bubble,
+.message-surface.highlighted .attachment-visual .attachment-preview {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
 }
 .emoji-categories {
   display: flex;

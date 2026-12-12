@@ -38,17 +38,17 @@ type Props = {
   selfId?: string
   selectedUserId?: string | null
   onSelect: (member: DirectoryMember) => void
+  onProfile: (userId: string) => void
   searchRef?: RefObject<HTMLInputElement | null>
 }
 
 const nameOrder = new Intl.Collator('ko')
 
 export const MemberDirectory = memo(function MemberDirectory({
-  directory, status, selfId, selectedUserId, onSelect, searchRef,
+  directory, status, selfId, selectedUserId, onSelect, onProfile, searchRef,
 }: Props) {
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
-  const [profileId, setProfileId] = useState<string | null>(null)
   const menu = useContextMenu<string>()
   const tree = useMemo(() => {
     const organizations = new Map(directory?.organizations.map((org) => [org.organizationId, org]))
@@ -85,7 +85,6 @@ export const MemberDirectory = memo(function MemberDirectory({
   const hits = term ? directory?.members.filter(({ displayName, profile }) =>
     [displayName, profile.jobGrade, profile.position].some((value) =>
       value?.toLocaleLowerCase('ko').includes(term))) ?? [] : []
-  const profile = directory?.members.find((member) => member.userId === profileId)
   const menuMember = directory?.members.find((member) => member.userId === menu.target?.value)
   function openMemberMenu(event: MouseEvent<HTMLLIElement> | KeyboardEvent<HTMLLIElement>, id: string) {
     const button = event.target instanceof Element ? event.target.closest('button') : null
@@ -111,7 +110,7 @@ export const MemberDirectory = memo(function MemberDirectory({
         </span>
       </button>
       <IconButton className="icon directory-profile" label={member.displayName + ' 프로필'}
-        title="프로필 보기" onClick={() => setProfileId(member.userId)}><Info size={15} /></IconButton>
+        title="프로필 보기" onClick={() => onProfile(member.userId)}><Info size={15} /></IconButton>
     </li>
   )
   function renderBranch(org: Organization) {
@@ -159,29 +158,37 @@ export const MemberDirectory = memo(function MemberDirectory({
       {menu.target && menuMember && <ContextMenu key={menu.target.version} anchor={menu.target.anchor}
         label="멤버 메뉴" close={menu.close}>
         {(dismiss) => <>
-          <MenuItem onClick={() => { dismiss(); setProfileId(menuMember.userId) }}><Info size={15} />프로필 보기</MenuItem>
+          <MenuItem onClick={() => { dismiss(); onProfile(menuMember.userId) }}><Info size={15} />프로필 보기</MenuItem>
           <MenuItem onClick={() => { dismiss(true); onSelect(menuMember) }}><MessageCircle size={15} />
             {menuMember.userId === selfId ? '나와 대화하기' : '1:1 대화 시작'}
           </MenuItem>
         </>}
       </ContextMenu>}
-      {profile && <Modal title={profile.displayName} close={() => setProfileId(null)}>
-        <div className="person"><Avatar member={{ id: profile.userId, name: profile.displayName }} presence />
-          <b>{profile.displayName}</b>
-          <Presence userId={profile.userId} label />
-        </div>
-        <dl className="directory-profile-details">
-          {(orgName(profile) || profile.profile.jobGrade || profile.profile.position) && <>
-            <dt>소속</dt><dd>{[orgName(profile), profile.profile.jobGrade, profile.profile.position].filter(Boolean).join(' · ')}</dd>
-          </>}
-          {profile.profile.email && <><dt>이메일</dt><dd>{profile.profile.email}</dd></>}
-          {profile.profile.bio && <><dt>소개</dt><dd>{profile.profile.bio}</dd></>}
-        </dl>
-        {profile.userId === selfId && <button type="button" className="primary" onClick={() => {
-          setProfileId(null)
-          onSelect(profile)
-        }}>나와 대화하기</button>}
-      </Modal>}
+
     </>
   )
 })
+
+export function MemberProfileDialog({ member: profile, directory, selfId, onSelect, close }: {
+  member: DirectoryMember; directory: DirectorySnapshot | null; selfId?: string
+  onSelect: (member: DirectoryMember) => void; close: () => void
+}) {
+  const organization = directory?.organizations.find(({ organizationId }) => organizationId === profile.profile.organizationId)?.name
+  return <Modal title={profile.displayName} close={close}>
+    <div className="person"><Avatar member={{ id: profile.userId, name: profile.displayName }} presence />
+      <b>{profile.displayName}</b>
+      <Presence userId={profile.userId} label />
+    </div>
+    <dl className="directory-profile-details">
+      {(organization || profile.profile.jobGrade || profile.profile.position) && <>
+        <dt>소속</dt><dd>{[organization, profile.profile.jobGrade, profile.profile.position].filter(Boolean).join(' · ')}</dd>
+      </>}
+      {profile.profile.email && <><dt>이메일</dt><dd>{profile.profile.email}</dd></>}
+      {profile.profile.bio && <><dt>소개</dt><dd>{profile.profile.bio}</dd></>}
+    </dl>
+    {profile.userId === selfId && <button type="button" className="primary" onClick={() => {
+      close()
+      onSelect(profile)
+    }}>나와 대화하기</button>}
+  </Modal>
+}

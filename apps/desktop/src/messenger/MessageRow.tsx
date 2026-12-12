@@ -127,6 +127,7 @@ export const MessageRow = memo(function MessageRow({
   groupEnd,
   nextSentPosition,
   showMenu,
+  onProfile,
   menuOpen,
   editor,
 }: {
@@ -136,6 +137,7 @@ export const MessageRow = memo(function MessageRow({
   groupEnd: boolean
   nextSentPosition?: Message['position']
   showMenu: (message: Message, anchor: MenuAnchor) => void
+  onProfile?: (userId: string) => void
   menuOpen: boolean
   editor?: ReactNode
 }) {
@@ -173,6 +175,7 @@ export const MessageRow = memo(function MessageRow({
   const [keyboard, setKeyboard] = useState(false)
   const [dismissed, setDismissed] = useState(false)
   const enabled = canRespondToMessage(message, native)
+  const sender = message.senderId ? { id: message.senderId, name: message.senderName } : undefined
   const own = userId !== undefined && userId === message.senderId
   const showDelivery = own && !message.imported
   const showTime = groupEnd || (showDelivery && message.delivery !== 'sent')
@@ -317,7 +320,7 @@ export const MessageRow = memo(function MessageRow({
         tabIndex={0}
         className={
           'message' + (own ? ' own' : '') + (grouped ? ' grouped' : '')
-          + (groupEnd ? '' : ' group-continues') + (highlight && !highlight.searchTerm ? ' highlighted' : '')
+          + (groupEnd ? '' : ' group-continues')
         }
         aria-label={message.senderName + ' ' + sentTime}
         onFocus={(event) => {
@@ -341,9 +344,10 @@ export const MessageRow = memo(function MessageRow({
           }
         }}
       >
-        {!own && !grouped && (
-          <Avatar member={message.senderId ? { id: message.senderId, name: message.senderName } : undefined} />
-        )}
+        {!grouped && (sender && onProfile
+          ? <button type="button" className="message-avatar" aria-label={sender.name + ' 프로필'}
+              onClick={() => onProfile(sender.id)}><Avatar member={sender} /></button>
+          : <span className="message-avatar"><Avatar member={sender} /></span>)}
         <div className="msg-content">
           {(!grouped || message.imported || (message.editedAt && !message.deleted)) && <div className="byline">
             {!grouped && <b>{message.senderName}</b>}
@@ -352,7 +356,7 @@ export const MessageRow = memo(function MessageRow({
             {message.editedAt && !message.deleted && <small>수정됨</small>}
           </div>}
           <div className="message-body">
-            <div className="message-surface" ref={surface}
+            <div className={'message-surface' + (highlight && !highlight.searchTerm ? ' highlighted' : '')} ref={surface}
               onContextMenu={(event) => {
                 if (event.defaultPrevented || editor || picker || !article.current) return
                 event.preventDefault()

@@ -17,6 +17,7 @@ import { MessageEditor, newEditDraft, type EditDraft } from './MessageEditor'
 import { MessageMenu } from './MessageMenu'
 import { SearchMarkedText } from './MessageText'
 import type { RoomTool } from './RoomPanel'
+import type { DirectoryMember } from './MemberDirectory'
 
 const date = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'full' })
 const scrollKeys = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
@@ -28,7 +29,9 @@ function canGroup(previous: Message, next: Message) {
     && elapsed >= 0 && elapsed <= 5 * 60_000
 }
 
-export const Timeline = memo(function Timeline({ tool }: { tool: RoomTool | null }) {
+export const Timeline = memo(function Timeline({ tool, profiles, onProfile }: {
+  tool: RoomTool | null; profiles: ReadonlyMap<string, DirectoryMember>; onProfile: (userId: string) => void
+}) {
   const rows = useChat((state) => state.rows)
   const before = useChat((state) => state.before)
   const after = useChat((state) => state.after)
@@ -304,6 +307,7 @@ export const Timeline = memo(function Timeline({ tool }: { tool: RoomTool | null
           return (
             <MessageRow
               message={message}
+              onProfile={message.senderId && profiles.has(message.senderId) ? onProfile : undefined}
               showMenu={showMenu}
               menuOpen={menuMessage?.id === message.id}
               day={heading}

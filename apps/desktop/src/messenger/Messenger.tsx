@@ -23,7 +23,7 @@ import { trace } from '../diagnostics'
 import { MessageSearch } from './NativeDialogs'
 import { RoomAnnouncementEditor, RoomCreate, RoomInfoEditor, RoomInvite, RoomLeave, RoomMembers } from './GroupDialog'
 import { SettingsView } from './SettingsView'
-import { MemberDirectory, type DirectoryMember, type DirectorySnapshot } from './MemberDirectory'
+import { MemberDirectory, MemberProfileDialog, type DirectoryMember, type DirectorySnapshot } from './MemberDirectory'
 import { RoomIcon, RoomList } from './RoomList'
 import { RoomPanel, roomPanelId, type RoomTool } from './RoomPanel'
 import { nativeChat, type RoomPreview, type TrackedCommand } from './nativeChat'
@@ -58,6 +58,9 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
     && members.some((member) => member.id === user?.id && member.roomRole === 'owner'))
   const [tab, setTab] = useState<SidebarTab>('rooms')
   const [directory, setDirectory] = useState<DirectorySnapshot | null>(null)
+  const [profileId, setProfileId] = useState<string | null>(null)
+  const profiles = useMemo(() => new Map(directory?.members.map((member) => [member.userId, member])), [directory])
+  const profile = profileId ? profiles.get(profileId) : undefined
   const avatarPhotos = useMemo(() => new Map(directory?.members.flatMap(({ userId, avatarJpeg }) =>
     avatarJpeg ? [[userId, avatarJpeg] as const] : [])), [directory])
   const [directoryRead, setDirectoryRead] = useState(false)
@@ -293,7 +296,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
         {native && <div id="sidebar-members" className="sidebar-tabpanel" role="tabpanel"
           aria-labelledby="sidebar-tab-members" hidden={tab !== 'members'}>
           <MemberDirectory directory={directory} status={directory ? 'ready' : directoryRead && online ? 'unavailable' : 'loading'}
-            selfId={user?.id} selectedUserId={memberId} onSelect={selectMember} searchRef={memberSearch} />
+            selfId={user?.id} selectedUserId={memberId} onSelect={selectMember} onProfile={setProfileId} searchRef={memberSearch} />
         </div>}
         <footer className="side-footer">
           <div className="side-footer-actions">
@@ -420,7 +423,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
         )}
         <div className={'room-body' + (activeTool ? ' has-tool' : '')}>
           <div className="room-history">
-            {room ? <Timeline key={generation} tool={activeTool} /> : roomId ? (
+            {room ? <Timeline key={generation} tool={activeTool} profiles={profiles} onProfile={setProfileId} /> : roomId ? (
               <p className="empty timeline-empty timeline" role="status">대화방을 동기화하는 중입니다.</p>
             ) : peer ? (
               <div className="empty timeline-empty timeline">
@@ -479,6 +482,8 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
       {canImport && panel === 'import' && <HistoryImport rooms={rooms} directory={directory} selfId={user?.id} destinationRoomId={importRoomId} close={() => setPanel(null)}
         open={(id) => { setPendingRoom(id); setPanel(null) }} />}
       {native && room && panel === 'export' && <HistoryExport key={room.id} room={room} close={() => setPanel(null)} />}
+      {profile && <MemberProfileDialog member={profile} directory={directory} selfId={user?.id}
+        onSelect={selectMember} close={() => setProfileId(null)} />}
     </main></AvatarPhotos.Provider></AttachmentViewerProvider></CustomEmojiProvider>
   )
 }
