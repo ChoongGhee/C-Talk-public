@@ -190,6 +190,8 @@ pub struct AnnouncementEntry {
     pub text: String,
     pub active: bool,
     pub can_unpin: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment_count: Option<Seq>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

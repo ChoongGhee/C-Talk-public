@@ -141,6 +141,7 @@ struct Record {
     text: String,
     active: bool,
     archived: bool,
+    comment_count: i64,
 }
 
 pub(crate) async fn history(
@@ -160,8 +161,10 @@ pub(crate) async fn history(
     let mut rows = sqlx::query_as::<_, Record>(
         "SELECT a.announcement_id,a.ordinal,a.author_id,u.display_name AS author_name,a.created_at,
                 a.source_message_id,(m.message_id IS NOT NULL AND m.deleted_at IS NULL) AS source_available,
-                a.text,a.active,(r.archived_at IS NOT NULL) AS archived
+                a.text,a.active,(r.archived_at IS NOT NULL) AS archived,
+                COALESCE(t.message_count,0) AS comment_count
            FROM room_announcements a JOIN rooms r ON r.room_id=a.room_id
+           LEFT JOIN threads t ON t.room_id=a.room_id AND t.announcement_id=a.announcement_id
            LEFT JOIN users u ON u.user_id=a.author_id
            LEFT JOIN messages m ON (m.room_id,m.message_id)=(a.room_id,a.source_message_id)
           WHERE a.room_id=$1 AND ($2::bigint IS NULL OR a.ordinal<$2)
@@ -180,6 +183,7 @@ pub(crate) async fn history(
             source_available: row.source_available,
             text: row.text,
             active: row.active,
+            comment_count: Some(Seq(row.comment_count)),
             can_unpin: row.active && !row.archived && may_unpin(actor.user_id, owner, row.author_id),
         })
         .collect();

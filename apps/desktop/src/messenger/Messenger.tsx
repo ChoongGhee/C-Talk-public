@@ -88,7 +88,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
   const settingsButton = useRef<HTMLButtonElement>(null)
   const [loggingOut, setLoggingOut] = useState(false)
   const [logoutError, setLogoutError] = useState('')
-  const [roomTool, setRoomTool] = useState<{ roomId: string; kind: RoomTool } | null>(null)
+  const [roomTool, setRoomTool] = useState<{ roomId: string; kind: RoomTool; announcementId?: string } | null>(null)
   const activeTool = room && roomTool?.roomId === room.id && (roomTool.kind !== 'invite' || canManageRoom)
     ? roomTool.kind : null
   const [editingRoom, setEditingRoom] = useState<string | null>(null)
@@ -171,19 +171,19 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
     setRoomTool((current) => current?.roomId === roomId ? null : current)
     if (restoreFocus && hadFocus) toolTrigger.current?.focus({ preventScroll: true })
   }
-  function openRoomTool(kind: RoomTool, trigger?: HTMLElement) {
+  function openRoomTool(kind: RoomTool, trigger?: HTMLElement, announcementId?: string) {
     if (!room) return
-    if (trigger && activeTool === kind) {
+    if (trigger && activeTool === kind && kind !== 'announcements') {
       closeRoomTool()
       return
     }
-    if (activeTool === kind) {
+    if (activeTool === kind && kind !== 'announcements') {
       toolElement.current?.querySelector('input')?.focus({ preventScroll: true })
       return
     }
     if (kind === 'search' && useChat.getState().highlight?.searchTerm) useChat.setState({ highlight: null })
     toolTrigger.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
-    setRoomTool({ roomId: room.id, kind })
+    setRoomTool({ roomId: room.id, kind, announcementId })
   }
   const openRoomSearch = room && native && online ? () => openRoomTool('search') : undefined
   function closeLeave() {
@@ -452,7 +452,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
               <strong><Megaphone size={15} />공지</strong>
               <p>{room.announcement.text}</p>
               {room.announcement.managed && <button type="button" className="secondary"
-                onClick={(event) => openRoomTool('announcements', event.currentTarget)}>공지 보기</button>}
+                onClick={(event) => openRoomTool('announcements', event.currentTarget, room.announcement?.announcementId)}>공지 보기</button>}
             </aside>)}
         {error && (
           <p className="error timeline-status" role="alert">
@@ -503,7 +503,10 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
                   invited={() => setRoomTool((current) => current?.roomId === room.id && current.kind === 'invite'
                     ? { roomId: room.id, kind: 'members' } : current)} />
                 : activeTool === 'announcements'
-                  ? <RoomAnnouncementHistory key={room.id} room={room} attempts={roomAttempts.current}
+                  ? <RoomAnnouncementHistory key={room.id} room={room} selectedId={roomTool?.announcementId}
+                      select={(announcementId) => setRoomTool((current) => current?.roomId === room.id
+                        && current.kind === 'announcements' ? { ...current, announcementId } : current)}
+                      attempts={roomAttempts.current}
                       close={() => closeRoomTool(false)} />
                   : <MessageSearch key={room.id} roomId={room.id} directory={directory}
                   close={() => closeRoomTool(false)} />}

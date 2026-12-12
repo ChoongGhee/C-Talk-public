@@ -2865,3 +2865,17 @@ mark.search-match {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.announcement-comments {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.announcement-comments h3,
+.announcement-record h3 {
+  margin: 0;
+  font-size: 1em;
+}
+.announcement-comments .native-dialog {
+  min-width: 0;
+}

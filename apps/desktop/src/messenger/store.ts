@@ -293,12 +293,13 @@ export const useChat = create<Store>((set, get) => ({
         && old.announcement?.managed === room.announcement?.managed
         && old.cover?.jpeg === room.cover?.jpeg
         && old.everyoneMentions === room.everyoneMentions
-        && old.importCount === room.importCount && old.headMessageSeq === room.headMessageSeq && old.lastReadMessageSeq === lastReadMessageSeq) return old
+        && old.importCount === room.importCount && old.headEventSeq === room.headEventSeq
+        && old.headMessageSeq === room.headMessageSeq && old.lastReadMessageSeq === lastReadMessageSeq) return old
       return {
         id: room.roomId, name: room.name, description: selfChat ? '개인 메모' : room.kind === 'direct' ? '개인 대화' : '그룹 대화',
         memberCount: 0, kind: room.kind, selfChat, archived: room.archived, announcement: room.announcement, cover: room.cover,
         everyoneMentions: room.everyoneMentions,
-        importCount: room.importCount, headMessageSeq: room.headMessageSeq, lastReadMessageSeq, memberReads: sameReads ? old?.memberReads : readers,
+        importCount: room.importCount, headEventSeq: room.headEventSeq, headMessageSeq: room.headMessageSeq, lastReadMessageSeq, memberReads: sameReads ? old?.memberReads : readers,
       }
     })
     const rooms = nextRooms.length === previous.rooms.length && nextRooms.every((room, index) => room === previous.rooms[index])

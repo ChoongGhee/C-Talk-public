@@ -18,6 +18,7 @@ export type Room = {
   cover?: { jpeg: string | null }
   everyoneMentions?: boolean
   importCount?: number
+  headEventSeq?: string
   headMessageSeq?: string
   lastReadMessageSeq?: string
   memberReads?: MemberReadCursor[] | null
@@ -77,7 +78,7 @@ export type NetworkUpdate = {
     phase: 'signed_out' | 'connecting' | 'ready' | 'reconnecting' | 'ended' | 'blocked'
     certificateChanged?: boolean
     user: { userId: string; displayName: string; role: 'USER' | 'ADMIN' } | null
-    rooms: { rooms: { roomId: string; name: string; kind: 'direct' | 'group'; selfChat?: boolean; archived: boolean; importCount?: number; headMessageSeq: string; unreadCount: number; readState: { membershipId: string; lastReadMessageSeq: string };
+    rooms: { rooms: { roomId: string; name: string; kind: 'direct' | 'group'; selfChat?: boolean; archived: boolean; importCount?: number; headEventSeq: string; headMessageSeq: string; unreadCount: number; readState: { membershipId: string; lastReadMessageSeq: string };
       memberReads?: MemberReadCursor[] | null; announcement?: Room['announcement']; cover?: Room['cover']; everyoneMentions?: boolean }[] } | null
     reason: string | null
     cacheRevision: number

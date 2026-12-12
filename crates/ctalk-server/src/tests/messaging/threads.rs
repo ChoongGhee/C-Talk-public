@@ -88,6 +88,9 @@ async fn postgres_threads(pool: PgPool) {
     b.sign_in("bob".into(), PASSWORD.into()).await.unwrap();
     let inventory = synchronization::ready_client(&b).await;
     let before = inventory.rooms.iter().find(|r| r.room_id == rid).unwrap();
+    let announcements = b.announcement_history(rid, None).await.unwrap();
+    assert_eq!(announcements.entries[0].announcement_id, root);
+    assert_eq!(announcements.entries[0].comment_count, Some(Seq(0)));
     let create = |message_id| ThreadMessageCreate {
         target,
         message_id,
@@ -103,6 +106,8 @@ async fn postgres_threads(pool: PgPool) {
     assert_eq!(page.messages[0].text.as_deref(), Some("first"));
     assert_eq!(page.thread.head_seq, Seq(1));
     let thread_id = page.thread.thread_id;
+    let announcements = b.announcement_history(rid, None).await.unwrap();
+    assert_eq!(announcements.entries[0].comment_count, Some(Seq(1)));
     send(&mut a, &request).await;
     assert_eq!(
         ack(&mut a, request.command_id).await.event_id,
@@ -232,6 +237,9 @@ async fn postgres_threads(pool: PgPool) {
     assert!(restored.messages[0].text.is_none());
     assert_eq!(restored.thread.message_count, Seq(0));
     assert_eq!(restored.last_read_seq, Seq(1));
+    let announcements = b.announcement_history(rid, None).await.unwrap();
+    assert!(!announcements.entries[0].active);
+    assert_eq!(announcements.entries[0].comment_count, Some(Seq(0)));
     let posted = b
         .tracked_command(command(room, create(Uuid::new_v4())), false)
         .await
