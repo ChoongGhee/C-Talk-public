@@ -351,7 +351,7 @@ impl ServerApiClient {
     ) -> Result<ctalk_protocol::MessageContext, ClientError> {
         json(
             self.http
-                .get(self.url(&format!("/api/v1/rooms/{room}/messages/{id}/context")))
+                .get(self.url(&format!("/api/v1/rooms/{room}/messages/{id}/context?chronological=true")))
                 .bearer_auth(token),
         )
         .await
@@ -364,6 +364,7 @@ impl ServerApiClient {
     ) -> Result<MessagePage, ClientError> {
         let mut url = self.url(&format!("/api/v1/rooms/{room}/messages"));
         url.query_pairs_mut()
+            .append_pair("chronological", "true")
             .append_pair("afterMessageSeq", &String::from(after));
         json(self.http.get(url).bearer_auth(token)).await
     }
@@ -484,6 +485,10 @@ impl ServerApiClient {
         json(self.http.get(url).bearer_auth(token)).await
     }
 
+    pub(crate) async fn timeline_snapshot(&self, token: &str, room: Uuid) -> Result<RoomSnapshot, ClientError> {
+        json(self.http.get(self.url(&format!("/api/v1/rooms/{room}/snapshot?chronological=true"))).bearer_auth(token)).await
+    }
+
     pub async fn snapshot(&self, token: &str, room: Uuid) -> Result<RoomSnapshot, ClientError> {
         json(
             self.http
@@ -511,6 +516,7 @@ impl ServerApiClient {
     ) -> Result<MessagePage, ClientError> {
         let mut url = self.url(&format!("/api/v1/rooms/{room}/messages"));
         url.query_pairs_mut()
+            .append_pair("chronological", "true")
             .append_pair("beforeMessageSeq", &String::from(before));
         if let Some(limit) = limit {
             url.query_pairs_mut()

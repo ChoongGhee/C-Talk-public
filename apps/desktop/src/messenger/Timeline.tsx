@@ -26,7 +26,8 @@ const scrollKeys = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home'
 function canGroup(previous: Message, next: Message) {
   const elapsed = next.sentAt - previous.sentAt
   return !previous.system && !next.system && !previous.deleted && !next.deleted
-    && previous.senderId !== null && previous.senderId === next.senderId && previous.imported === next.imported
+    && previous.senderId === next.senderId && (previous.senderId !== null
+      || Boolean(previous.imported && previous.imported === next.imported && previous.senderName === next.senderName))
     && elapsed >= 0 && elapsed <= 5 * 60_000
 }
 
@@ -302,27 +303,28 @@ export const Timeline = memo(function Timeline({ tool, profiles, onProfile, onAn
           const previous = rows[index - firstIndex - 1]
           const heading = !previous || date.format(previous.sentAt) !== day ? day : null
           if (message.system) {
-            return <div className="entry" data-read-seq={message.position}>
+            return <div className="entry" data-read-seq={message.imported ? undefined : message.position}>
               {heading && <div className="date-rule">{heading}</div>}
               <p className="room-system-message">
                 <SearchMarkedText text={message.text} searchTerm={highlight?.id === message.id ? highlight.searchTerm : undefined} />
-                {message.imported && <> · {message.senderName} · {new Date(message.sentAt).toLocaleString('ko-KR')} · {message.imported}</>}
+                {message.imported && (!previous?.system || previous.senderName !== message.senderName || heading || previous.imported !== message.imported) && <> · {message.senderName} · {message.imported}</>}
               </p>
             </div>
           }
           const grouped = Boolean(previous && !heading && canGroup(previous, message))
           const next = rows[index - firstIndex + 1]
           const continues = next && canGroup(message, next) && date.format(next.sentAt) === day ? next : undefined
+          const mapped = message.imported && message.senderId ? profiles.get(message.senderId)?.displayName : undefined
           return (
             <MessageRow
-              message={message}
+              message={mapped && mapped !== message.senderName ? { ...message, senderName: mapped } : message}
               onProfile={message.senderId && profiles.has(message.senderId) ? onProfile : undefined}
               showMenu={showMenu}
               menuOpen={menuMessage?.id === message.id}
               day={heading}
               grouped={grouped}
               groupEnd={!continues}
-              nextSentPosition={continues?.delivery === 'sent' ? continues.position : undefined}
+              nextSentPosition={continues?.delivery === 'sent' && !continues.imported ? continues.position : undefined}
               editor={edit?.id === message.id && !message.deleted ? <MessageEditor message={message}
                 draft={edit} update={(change) => setEdit((current) => current?.id === message.id ? change(current) : current)} />
                 : undefined}

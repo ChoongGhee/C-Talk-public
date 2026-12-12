@@ -30,7 +30,12 @@ function merge(current: Message[], incoming: Message[]) {
     }
   }
   if (!changed) return current
-  return Array.from(rows.values()).sort((a, b) => BigInt(a.position) < BigInt(b.position) ? -1 : BigInt(a.position) > BigInt(b.position) ? 1 : 0)
+  const items = Array.from(rows.values())
+  const ordered = items.some((row) => row.imported)
+  return items.sort((a, b) => {
+    if (ordered && a.delivery === 'sent' && b.delivery === 'sent' && a.sentAt !== b.sentAt) return a.sentAt - b.sentAt
+    return BigInt(a.position) < BigInt(b.position) ? -1 : BigInt(a.position) > BigInt(b.position) ? 1 : 0
+  })
 }
 
 export type PeerSelection = { member: DirectoryMember } & (
@@ -184,7 +189,7 @@ async function confirmOlder() {
   if (!native || !roomId || loading || loadingOlder) return
   const boundary = oldestMessageSeq(rows)
   if (before !== null) useChat.setState({ before: null })
-  if (boundary === null || boundary === '1') return
+  if (boundary === null || (boundary === '1' && !useChat.getState().rooms.find((r) => r.id === roomId)?.importCount)) return
   try {
     const exists = await nativeChat.hasOlder(roomId, boundary)
     useChat.setState((current) => current.generation === generation && current.online === online
@@ -288,12 +293,12 @@ export const useChat = create<Store>((set, get) => ({
         && old.announcement?.managed === room.announcement?.managed
         && old.cover?.jpeg === room.cover?.jpeg
         && old.everyoneMentions === room.everyoneMentions
-        && old.headMessageSeq === room.headMessageSeq && old.lastReadMessageSeq === lastReadMessageSeq) return old
+        && old.importCount === room.importCount && old.headMessageSeq === room.headMessageSeq && old.lastReadMessageSeq === lastReadMessageSeq) return old
       return {
         id: room.roomId, name: room.name, description: selfChat ? '개인 메모' : room.kind === 'direct' ? '개인 대화' : '그룹 대화',
         memberCount: 0, kind: room.kind, selfChat, archived: room.archived, announcement: room.announcement, cover: room.cover,
         everyoneMentions: room.everyoneMentions,
-        headMessageSeq: room.headMessageSeq, lastReadMessageSeq, memberReads: sameReads ? old?.memberReads : readers,
+        importCount: room.importCount, headMessageSeq: room.headMessageSeq, lastReadMessageSeq, memberReads: sameReads ? old?.memberReads : readers,
       }
     })
     const rooms = nextRooms.length === previous.rooms.length && nextRooms.every((room, index) => room === previous.rooms[index])
@@ -323,7 +328,8 @@ export const useChat = create<Store>((set, get) => ({
         ...(accountChanged ? { drafts: {}, directDrafts: {}, attachmentDrafts: {}, gifSends: {}, draftMentions: {}, replies: {} } : {}) })
     } else {
       set(settings)
-      if (previous.roomId && !previous.rooms.length) {
+      if (previous.roomId && (!previous.rooms.length ||
+        previous.rooms.find((r) => r.id === previous.roomId)?.importCount !== rooms.find((r) => r.id === previous.roomId)?.importCount)) {
         const peer = previous.peer?.phase === 'room' ? previous.peer : null
         void get().select(previous.roomId, peer, true)
         return
@@ -350,7 +356,8 @@ export const useChat = create<Store>((set, get) => ({
       const latestStart = oldestMessageSeq(page.items)
       const visibleTail = previous.rows.reduce((sequence, row) =>
         row.delivery === 'sent' ? String(row.position) : sequence, '')
-      if (!previous.historical && latestStart !== null && visibleTail
+      const ordered = previous.rooms.find((r) => r.id === roomId)?.importCount
+      if (!previous.historical && latestStart !== null && visibleTail && !ordered
         && BigInt(visibleTail) < BigInt(latestStart) - 1n) {
         // Keep a browsed window intact when the synced tail no longer overlaps it.
         if (previous.browsingSince !== null) {
@@ -439,7 +446,7 @@ export const useChat = create<Store>((set, get) => ({
         members,
         rows: state.native ? state.rows.map((row) => {
           const name = members.find((member) => member.id === row.senderId)?.name
-          return !row.imported && name && name !== row.senderName ? { ...row, senderName: name } : row
+          return name && name !== row.senderName ? { ...row, senderName: name } : row
         }) : state.rows,
       }))
     }).catch((error) => {

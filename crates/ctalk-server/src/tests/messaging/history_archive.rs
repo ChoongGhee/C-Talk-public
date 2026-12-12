@@ -353,6 +353,14 @@ async fn postgres_history_import_appends_only_new_records(pool: PgPool) {
     assert_ne!(messages[5].message_id, source);
     assert_eq!(messages[6].reply_to_message_id, Some(messages[5].message_id));
     assert!(messages.iter().enumerate().all(|(index, message)| message.message_seq == Seq(index as i64 + 1)));
+    let chronological = api.history(token, room, Seq(1)).await.unwrap();
+    assert_eq!(chronological.messages.len(), 6);
+    assert_eq!(chronological.next_before_message_seq, None);
+    assert!(chronological.covered_range.is_none());
+    let next = api.newer(token, room, Seq(7)).await.unwrap();
+    assert_eq!(next.messages[0].message_id, live_id);
+    let context = api.context(token, room, live_id).await.unwrap();
+    assert_eq!(context.page.messages.last().unwrap().message_id, live_id);
     let mut different = body('6', "hiworks_txt", vec![entry("새 이력")]);
     different["document"]["authors"][0]["userId"] = json!(peer.user.user_id);
     assert_eq!(add(different).await.imported_count, 1);
@@ -361,6 +369,32 @@ async fn postgres_history_import_appends_only_new_records(pool: PgPool) {
         "document":{"schemaVersion":1,"roomName":"원본과 같은 이름","format":"hiworks_txt",
             "authors":[{"key":"old","name":"원본 발신자"}],"messages":[entry("개인 이력")]}
     });
+    let mut shared = private.clone();
+    shared["key"]["fileSha256"] = json!("e".repeat(64));
+    shared["inviteUserIds"] = json!([peer.user.user_id]);
+    shared["document"]["authors"][0]["userId"] = json!(peer.user.user_id);
+    let group = add(shared).await.room_id;
+    assert_eq!(
+        api.snapshot(&peer.session_token, group)
+            .await
+            .unwrap()
+            .members
+            .len(),
+        2
+    );
+    let mut denied = private.clone();
+    denied["key"]["target"] = json!({"kind":"existing","roomId":room});
+    denied["inviteUserIds"] = json!([importer.user.user_id]);
+    denied["document"]["authors"][0]["userId"] = json!(importer.user.user_id);
+    let rejected = call(
+        app,
+        Method::POST,
+        HISTORY_IMPORT_PATH,
+        Some(&peer.session_token),
+        Some(denied),
+    )
+    .await;
+    assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
     let private = add(private).await;
     assert_ne!(private.room_id, room);
     assert!(matches!(

@@ -75,6 +75,7 @@ pub struct Summary {
     pub min_retained_event_seq: i64,
     last_read: i64,
     unread: i64,
+    import_count: i64,
     member_reads: sqlx::types::Json<Vec<MemberReadCursor>>,
 }
 
@@ -86,6 +87,7 @@ pub async fn summaries(
     Ok(sqlx::query_as::<_, Summary>(
         "SELECT r.room_id, r.kind = 'direct' AS direct, COALESCE(r.direct_low=r.direct_high,false) AS self_chat,
                 r.name, r.announcement, current_announcement.announcement_id, r.cover_jpeg, r.archived_at IS NOT NULL AS archived,
+                (SELECT count(*) FROM history_imports h WHERE h.room_id=r.room_id AND h.imported_count>0) AS import_count,
                 m.membership_id, r.last_event_seq, r.last_message_seq, r.min_retained_event_seq,
                 COALESCE(rd.last_read_message_seq,0) AS last_read,
                 (SELECT count(*) FROM messages msg WHERE msg.room_id = r.room_id
@@ -112,6 +114,7 @@ impl Summary {
 
     pub fn into_view(self) -> RoomSummary {
         RoomSummary {
+            import_count: self.import_count as u64,
             room_id: self.room_id,
             kind: if self.direct {
                 RoomKind::Direct

@@ -498,7 +498,7 @@ async fn reconcile(
             cache
                 .write(
                     epoch,
-                    Change::Snapshot(Box::new(api.snapshot(token, room.room_id).await?), false),
+                    Change::Snapshot(Box::new(api.timeline_snapshot(token, room.room_id).await?), false),
                 )
                 .await?;
         }
@@ -593,7 +593,7 @@ async fn reconcile(
                             .write(
                                 epoch,
                                 Change::Snapshot(
-                                    Box::new(api.snapshot(token, room_id).await?),
+                                    Box::new(api.timeline_snapshot(token, room_id).await?),
                                     reset,
                                 ),
                             )

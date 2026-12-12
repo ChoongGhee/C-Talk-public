@@ -50,7 +50,8 @@ export function suggestHistoryAuthors(preview: HistoryPreview, members: readonly
     const email = preview.hints.get(author.key)
     const name = nameKey(author.name)
     const id = author.userId && byId.has(author.userId) ? author.userId
-      : email ? byEmail.get(email) : name && name !== unknownAuthor && counts.get(name) === 1 ? byName.get(name) : null
+      : email && byEmail.has(email) ? byEmail.get(email)
+      : name && name !== unknownAuthor && counts.get(name) === 1 ? byName.get(name) : null
     if (id) result.set(author.key, id)
   }
   return result

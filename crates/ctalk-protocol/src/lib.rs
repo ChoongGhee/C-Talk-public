@@ -143,6 +143,8 @@ pub struct Rooms {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoomSummary {
+    #[serde(default)]
+    pub import_count: u64,
     pub room_id: Uuid,
     pub kind: RoomKind,
     #[serde(default)]

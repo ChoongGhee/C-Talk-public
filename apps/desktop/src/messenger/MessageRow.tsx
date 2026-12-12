@@ -309,7 +309,7 @@ export const MessageRow = memo(function MessageRow({
   }
 
   return (
-    <div className="entry" data-id={message.id} data-read-seq={message.delivery === 'sent' ? message.position : undefined}>
+    <div className="entry" data-id={message.id} data-read-seq={!message.imported && message.delivery === 'sent' ? message.position : undefined}>
       {day && (
         <div className="date-rule">
           <span>{day}</span>
@@ -349,10 +349,10 @@ export const MessageRow = memo(function MessageRow({
               onClick={() => onProfile(sender.id)}><Avatar member={sender} /></button>
           : <span className="message-avatar"><Avatar member={sender} /></span>)}
         <div className="msg-content">
-          {(!grouped || message.imported || (message.editedAt && !message.deleted)) && <div className="byline">
+          {(!grouped || (message.editedAt && !message.deleted)) && <div className="byline">
             {!grouped && <b>{message.senderName}</b>}
             {own && !grouped && <small>나</small>}
-            {message.imported && <small title="가져온 대화 이력">{message.imported}</small>}
+            {!grouped && message.imported && <small title="가져온 대화 이력">{message.imported}</small>}
             {message.editedAt && !message.deleted && <small>수정됨</small>}
           </div>}
           <div className="message-body">

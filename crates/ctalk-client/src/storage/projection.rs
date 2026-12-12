@@ -98,6 +98,11 @@ fn inventory(tx: &Transaction<'_>, known_epoch: Seq, incoming: &Rooms) -> Result
                     [summary.room_id.to_string()],
                 )?;
             } else {
+                if old.import_count != view.import_count {
+                    // A bulk import can insert older dates anywhere in the timeline.
+                    // Persist invalidation with inventory so a restart also re-fetches the tail.
+                    tx.execute("DELETE FROM room_sync_state WHERE room_id=?1", [view.room_id.to_string()])?;
+                }
                 if old.head_event_seq > view.head_event_seq {
                     view.name = old.name;
                     view.archived = old.archived;
@@ -212,7 +217,17 @@ fn validate_range(
     messages: &[MessageView],
     range: Option<CacheRange>,
     head: Option<Seq>,
+    chronological: bool,
 ) -> Result<()> {
+    if chronological && range.is_none() {
+        let mut seen = HashSet::new();
+        if messages.iter().any(|m| m.room_id != room_id || m.message_seq.0 <= 0
+            || !seen.insert(m.message_seq.0) || head.is_some_and(|h| m.message_seq > h))
+            || messages.windows(2).any(|w| (&w[0].created_at,w[0].message_seq) >= (&w[1].created_at,w[1].message_seq)) {
+            return Err(StoreError::Invalid);
+        }
+        return Ok(());
+    }
     let expected = messages
         .first()
         .zip(messages.last())
@@ -253,6 +268,7 @@ fn snapshot(tx: &Transaction<'_>, snapshot: &RoomSnapshot, allow_rewind: bool) -
         &snapshot.messages,
         snapshot.covered_range,
         Some(snapshot.room.head_message_seq),
+        snapshot.room.import_count > 0,
     )?;
     let key = id.to_string();
     // Room snapshots do not include threads. A skipped event range could contain
@@ -737,6 +753,7 @@ pub(super) fn apply(
                 &page.messages,
                 page.covered_range,
                 Some(summary.head_message_seq),
+                summary.import_count > 0,
             )?;
             for message in &page.messages {
                 save_message(tx, page.room_id, message)?;
@@ -784,12 +801,15 @@ pub(super) fn apply(
 
 pub(super) fn trim_and_ranges(tx: &Transaction<'_>, room: Uuid, limit: usize) -> Result<()> {
     let key = room.to_string();
+    let order = if self::room(tx,room)?.is_some_and(|r|r.import_count>0) {
+        "json_extract(m.view,'$.createdAt') DESC, m.message_seq DESC"
+    } else { "m.message_seq DESC" };
     tx.execute(
-        "DELETE FROM messages WHERE room_id=?1 AND message_id IN (
+        &format!("DELETE FROM messages WHERE room_id=?1 AND message_id IN (
         SELECT m.message_id FROM messages m WHERE m.room_id=?1 AND NOT EXISTS (
             SELECT 1 FROM pending_messages p WHERE p.room_id=m.room_id AND p.message_id=m.message_id
-        ) ORDER BY m.message_seq DESC LIMIT -1 OFFSET ?2
-    )",
+        ) ORDER BY {order} LIMIT -1 OFFSET ?2
+    )"),
         params![key, limit as i64],
     )?;
     tx.execute("DELETE FROM room_cache_ranges WHERE room_id=?1", [&key])?;

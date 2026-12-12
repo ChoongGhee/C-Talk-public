@@ -97,6 +97,8 @@ pub struct HistoryImportKey {
 pub struct HistoryImportRequest {
     pub key: HistoryImportKey,
     pub document: HistoryDocument,
+    #[serde(default)]
+    pub invite_user_ids: Vec<Uuid>,
 }
 
 #[derive(Serialize, Deserialize)]

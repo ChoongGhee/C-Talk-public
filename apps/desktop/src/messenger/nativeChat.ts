@@ -79,7 +79,11 @@ function message(view: ServerMessage): Message {
   return {
     id: view.messageId, eventId: '', roomId: view.roomId, position: view.messageSeq,
     senderId: view.importedByline ? view.importedByline.userId ?? null : view.senderId,
-    senderName: view.importedByline?.name ?? name(view.roomId, view.senderId),
+    senderName: view.importedByline
+      ? names.get(view.roomId)?.find((m) => m.id === view.importedByline?.userId)?.name
+        ?? (view.importedByline.userId && session?.user?.userId === view.importedByline.userId
+          ? session.user.displayName : view.importedByline.name)
+      : name(view.roomId, view.senderId),
     text: view.kind === 'deleted' ? '삭제된 메시지' : view.text ?? view.poll?.title ?? '',
     sentAt: Date.parse(view.createdAt), delivery: 'sent', replyTo: view.replyToMessageId,
     editedAt: view.editedAt,
@@ -185,7 +189,11 @@ export const nativeChat = {
       pendingByRoom.set(roomId, pending)
     }
     let start = 0
-    if (before === null) {
+    const ordered = session?.rooms?.rooms.find((r) => r.roomId === roomId)?.importCount
+    if (ordered) {
+      // The newest 50 rows form the time-ordered snapshot. Older search windows can be disjoint.
+      start = Math.max(0, messages.length - 50)
+    } else if (before === null) {
       // The cache may also contain a separate window opened by history search.
       start = Math.max(0, messages.length - 1)
       while (start > 0 && BigInt(messages[start - 1].messageSeq) + 1n === BigInt(messages[start].messageSeq)) start -= 1

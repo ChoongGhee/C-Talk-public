@@ -116,13 +116,49 @@ pub async fn import(
             (id, Some(name.trim()))
         }
     };
-    let room = rooms::lock(&mut tx, room_id).await?;
+    let mut room = rooms::lock(&mut tx, room_id).await?;
     if room.archived {
         return Err(ApiError(Code::RoomArchived));
     }
-    rooms::membership(&mut tx, room_id, actor)
+    let (_, owner) = rooms::membership(&mut tx, room_id, actor)
         .await?
         .ok_or(ApiError(Code::RoomNotFound))?;
+    // Older clients did not show an invitation warning. Never expand their audience.
+    if !input.invite_user_ids.is_empty() {
+        if !owner || room.direct {
+            return Err(ApiError(Code::Forbidden));
+        }
+        let active: HashSet<_> = rooms::participants(&mut tx, room_id)
+            .await?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        let ids: HashSet<_> = archive
+            .messages
+            .iter()
+            .filter(|(m, _, _)| !m.system)
+            .filter_map(|(m, _, _)| archive.authors[m.author_key.as_str()].user_id)
+            .collect();
+        if input.invite_user_ids.iter().any(|id| !ids.contains(id)) {
+            return Err(ApiError(Code::InvalidRequest));
+        }
+        let additions: Vec<_> = input
+            .invite_user_ids
+            .iter()
+            .copied()
+            .filter(|id| !active.contains(id))
+            .collect();
+        if !additions.is_empty() {
+            let (event, added) =
+                rooms::update_members(&mut tx, &room, actor, owner, &additions, &[]).await?;
+            if let Some(event) = event {
+                messaging::record_event(&mut tx, room_id, actor, None, event).await?;
+                room.last_event_seq += 1;
+                sqlx::query("UPDATE users SET membership_version=membership_version+1 WHERE user_id=ANY($1)")
+                    .bind(added).execute(&mut *tx).await?;
+            }
+        }
+    }
     let count = append(&mut tx, &room, actor, archive, restore_peer_reactions).await?;
     sqlx::query(
         "INSERT INTO history_imports(room_id,file_sha256,actor_user_id,archive_name,imported_count)
@@ -135,7 +171,7 @@ pub async fn import(
     .bind(count as i32)
     .execute(&mut *tx)
     .await?;
-    if count == 0 {
+    if count == 0 && input.invite_user_ids.is_empty() {
         tx.commit().await?;
         return Ok(Json(HistoryImportResult {
             room_id,

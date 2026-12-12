@@ -85,9 +85,10 @@ pub async fn find(
     let limit = history::bounded(query.limit, 30, 1, 100)?;
     let through = query.before_message_seq.map_or(i64::MAX, |seq| seq.0 - 1);
     let mut hits = sqlx::query_as::<_, (Uuid, i64, Uuid, String, OffsetDateTime, String)>(
-        "SELECT m.message_id,m.message_seq,m.sender_id,
-                COALESCE(m.imported_byline->>'name',u.display_name),m.created_at,left(m.text,240)
+        "SELECT m.message_id,m.message_seq,COALESCE(mapped.user_id,m.sender_id),
+                COALESCE(mapped.display_name,m.imported_byline->>'name',u.display_name),m.created_at,left(m.text,240)
          FROM messages m JOIN users u ON u.user_id=m.sender_id
+         LEFT JOIN users mapped ON mapped.user_id=(m.imported_byline->>'userId')::uuid
          WHERE m.room_id=$1 AND m.message_seq<=$2 AND m.kind='text'
            AND strpos(m.search_text COLLATE \"C\",$3)>0
          ORDER BY m.message_seq DESC LIMIT $4",

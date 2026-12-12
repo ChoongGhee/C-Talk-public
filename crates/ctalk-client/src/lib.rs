@@ -343,7 +343,7 @@ impl SessionManager {
         if !self.cached_message_window(room, Some(before), 1).await?.is_empty() {
             return Ok(true);
         }
-        if before.0 <= 1 || self.snapshot().phase != Phase::Ready {
+        if self.snapshot().phase != Phase::Ready {
             return Ok(false);
         }
         self.query(QueryKind::OlderExists { room, before }).await

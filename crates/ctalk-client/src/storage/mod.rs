@@ -339,7 +339,8 @@ impl Cache {
                          AND json_extract(r.summary,'$.kind')='direct' ORDER BY user_id LIMIT 1
                  )
                  LEFT JOIN messages latest ON latest.rowid=(
-                     SELECT rowid FROM messages WHERE room_id=r.room_id ORDER BY message_seq DESC LIMIT 1
+                     SELECT rowid FROM messages WHERE room_id=r.room_id
+                     ORDER BY json_extract(view,'$.createdAt') DESC,message_seq DESC LIMIT 1
                  )
                  ORDER BY r.room_id",
             )?;
@@ -390,10 +391,18 @@ impl Cache {
         let path = self.path.clone();
         tokio::task::spawn_blocking(move || {
             let db = Self::reader(&path)?;
-            let mut stmt = db.prepare(
+            let ordered: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM rooms WHERE room_id=?1 AND json_extract(summary,'$.importCount')>0)",
+                [room_id.to_string()], |r|r.get(0))?;
+            let mut stmt = db.prepare(if ordered {
+                "SELECT view FROM messages WHERE room_id=?1 AND (?2 IS NULL OR
+                   (json_extract(view,'$.createdAt'), message_seq) <
+                   (SELECT json_extract(view,'$.createdAt'),message_seq FROM messages WHERE room_id=?1 AND message_seq=?2))
+                 ORDER BY json_extract(view,'$.createdAt') DESC,message_seq DESC LIMIT ?3"
+            } else {
                 "SELECT view FROM messages WHERE room_id=?1 AND (?2 IS NULL OR message_seq<?2)
-                 ORDER BY message_seq DESC LIMIT ?3",
-            )?;
+                 ORDER BY message_seq DESC LIMIT ?3"
+            })?;
             let rows = stmt.query_map(
                 (
                     room_id.to_string(),
@@ -556,6 +565,8 @@ fn initialize(
     if version < 4 {
         tx.execute_batch(include_str!("threads.sql"))?;
     }
+    tx.execute_batch("CREATE INDEX IF NOT EXISTS messages_by_time
+        ON messages(room_id, json_extract(view,'$.createdAt'), message_seq)")?;
     if version < SCHEMA_VERSION {
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }

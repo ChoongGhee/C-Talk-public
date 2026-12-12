@@ -162,6 +162,8 @@ async fn delta(
 
 #[derive(Deserialize)]
 pub struct SnapshotQuery {
+    #[serde(default)]
+    chronological: bool,
     limit: Option<i64>,
 }
 
@@ -177,13 +179,19 @@ pub async fn snapshot(
     let limit = history::bounded(query.limit, 50, 1, 100)?;
     let room = rooms::summary(&mut tx, user.user_id, room_id).await?;
     let members = rooms::member_views(&mut tx, room_id).await?;
-    let messages = history::load(&mut tx, room_id, history::Window::Before(None), limit).await?;
+    let ordered = query.chronological && room.import_count > 0;
+    let messages = if ordered {
+        let ids = history::chronological_ids(&mut tx,room_id,history::Window::Before(None),limit).await?;
+        history::ordered_views(&mut tx,room_id,&ids).await?
+    } else {
+        history::load(&mut tx, room_id, history::Window::Before(None), limit).await?
+    };
     Ok(Json(RoomSnapshot {
         membership_version: Seq(user.membership_version),
         snapshot_event_seq: room.head_event_seq,
         room,
         members,
-        covered_range: history::range(&messages),
+        covered_range: if ordered { None } else { history::range(&messages) },
         messages,
     }))
 }

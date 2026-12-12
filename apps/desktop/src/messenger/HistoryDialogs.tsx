@@ -116,7 +116,7 @@ export function HistoryImport({ rooms, directory, selfId, destinationRoomId, clo
         ({ key, name, source, userId: mappedUser(key) || undefined })),
     }
     try {
-      const request = { key, document }
+      const request = { key, document, inviteUserIds: canInvite ? invitees.map((member) => member.userId) : [] }
       if (new Blob([JSON.stringify(request)]).size > historyFileLimit)
         throw new Error('변환된 대화 이력이 16 MiB를 초과합니다.')
       setResult(await invoke<HistoryResult>('native_history_import', { request }))
@@ -127,6 +127,25 @@ export function HistoryImport({ rooms, directory, selfId, destinationRoomId, clo
   }
 
   const authors = preview?.document.authors ?? []
+  const destination = rooms.find((room) => room.id === targetRoom)
+  const [roster, setRoster] = useState<{ id: string; entries: { userId: string; roomRole: string }[] }>()
+  useEffect(() => {
+    if (!targetRoom) return
+    let active = true
+    setRoster(undefined)
+    invoke<NonNullable<typeof roster>['entries']>('native_members', { roomId: targetRoom })
+      .then((entries) => { if (active) setRoster({ id: targetRoom, entries }) })
+      .catch((cause) => { if (active) setError(failure(cause)) })
+    return () => { active = false }
+  }, [targetRoom])
+  const current = roster?.id === targetRoom ? roster.entries : undefined
+  const canInvite = targetRoom === '' || (destination?.kind === 'group'
+    && current?.some((m) => m.userId === selfId && m.roomRole === 'owner') === true)
+  const writers = useMemo(() => new Set(preview?.document.messages.filter((m) => !m.system)
+    .map((m) => m.authorKey)), [preview])
+  const mapped = new Set(authors.filter((author) => writers.has(author.key)).map(({ key }) => mappedUser(key)))
+  const invitees = members?.filter((member) => mapped.has(member.userId) && member.userId !== selfId
+    && !current?.some((m) => m.userId === member.userId)) ?? []
   const unmapped = authors.filter(({ key }) => !mappedUser(key)).length
   const checked = verified === keyId
   const receipt = result ?? (checked ? duplicate : null)
@@ -189,7 +208,7 @@ export function HistoryImport({ rooms, directory, selfId, destinationRoomId, clo
           <label>대상 채팅방
             <select aria-label="대상 채팅방" value={targetRoom ?? 'unselected'} disabled={pageBusy} onChange={(event) => setTargetRoom(event.target.value)}>
               <option value="unselected" disabled>대상 채팅방을 선택하세요</option>
-              <option value="">새 개인 이관용 채팅방</option>
+              <option value="">새 이관용 그룹 채팅방</option>
               {rooms.filter((room) => !room.archived).map((room) => <option key={room.id} value={room.id}>
                 {rooms.some((other) => other.id !== room.id && !other.archived && other.name === room.name)
                   ? `${room.name} · ${room.memberCount}명 · ${room.id.slice(-8)}` : room.name}
@@ -203,10 +222,15 @@ export function HistoryImport({ rooms, directory, selfId, destinationRoomId, clo
             : '같은 대화의 이어진 파일이라면 이전에 가져온 채팅방을 선택하세요.'}</p>
           {targetRoom === '' && <label>새 채팅방 이름<input aria-label="새 채팅방 이름" value={archiveName}
             disabled={pageBusy} onChange={(event) => setArchiveName(event.target.value)} /></label>}
+          {target && (!targetRoom || current) && invitees.length > 0 && <p role="status">
+            {canInvite ? '가져오면 다음 사용자가 초대되어 기존 대화도 볼 수 있습니다. 제외하려면 발신자 매핑에서 원본 이름 유지를 선택하세요.'
+              : '개인 대화 또는 초대 권한이 없는 방입니다. 다음 사용자는 작성자만 연결하고 초대하지 않습니다.'}
+            {' '}{invitees.map((m) => m.displayName).join(', ')}
+          </p>}
           {checked && duplicate === null && <p role="status">새로 추가할 메시지는 가져오기에서 확인합니다.</p>}
           <div className="history-actions">
             <button type="button" disabled={pageBusy || !key || checked} onClick={() => void check()}>중복 확인</button>
-            <button type="button" className="primary" disabled={pageBusy || !key || !checked} onClick={() => void save()}>가져오기</button>
+            <button type="button" className="primary" disabled={pageBusy || !key || !checked || !members || Boolean(targetRoom && !current)} onClick={() => void save()}>가져오기</button>
           </div>
         </>}
       </>}

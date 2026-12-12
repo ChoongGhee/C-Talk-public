@@ -18,7 +18,7 @@ test('matches unique names and keeps ambiguous or unmatched authors unlinked', (
       { key: 'explicit', name: '동명이인', userId: 'peer-1' },
       { key: 'hint', name: '동명이인' },
     ] },
-    hints: new Map([['hint', 'second@example.test']]), skipped: 0, attachments: 0, fileSha256: '',
+    hints: new Map([['own', 'old@example.test'], ['hint', 'second@example.test']]), skipped: 0, attachments: 0, fileSha256: '',
   }
   const suggestions = suggestHistoryAuthors(preview, [member('self', '한나'), member('peer-1', '동명이인'),
     member('peer-2', '동명이인', 'second@example.test'), member('peer-3', '두 원본')])

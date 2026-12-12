@@ -159,6 +159,7 @@ impl FixtureRoom {
     pub fn summary(&self, user: Uuid) -> Option<RoomSummary> {
         let membership_id = self.member(user)?.membership_id;
         Some(RoomSummary {
+            import_count: 0,
             room_id: self.id,
             kind: self.kind,
             everyone_mentions: self.kind == RoomKind::Group,

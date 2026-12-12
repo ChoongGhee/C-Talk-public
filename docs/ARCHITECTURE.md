@@ -65,3 +65,18 @@ flowchart LR
 - `GET /api/v1/rooms/{roomId}/threads/announcement/{id}`는 현재 참여자의 읽음 위치와 최근 50개 항목을 반환합니다. Thread가 없으면 `null`입니다. 응답의 `nextBefore`를 다음 조회의 `before`로 지정합니다. 앱의 `native_thread_page`에서 `cached: true`는 로컬 최신 페이지 전용입니다. 캐시가 없거나 불완전하면 서버에 다시 조회해야 합니다.
 - PostgreSQL [0021](../crates/ctalk-server/migrations/0021_threads.sql)과 SQLite [스키마 4](../crates/ctalk-client/src/storage/threads.sql)를 사용합니다. 방별 최근 Thread 32개, Thread별 최신 50개 항목을 캐시합니다. 방 재동기화에서 이벤트 구간을 건너뛰면 해당 캐시를 비웁니다. 스키마 3까지만 지원하는 구형 앱은 업그레이드된 캐시를 열 수 없습니다.
 - 합성 계정용 간이 시험 서버는 Thread를 제공하지 않습니다. [통합 테스트](../crates/ctalk-server/src/tests/messaging/threads.rs)는 격리된 PostgreSQL과 실제 서버의 TLS 및 WebSocket 경로를 사용합니다.
+
+## 대화 이력 가져오기와 시간순 조회
+
+```mermaid
+flowchart LR
+  File[Dooray / Hiworks] --> Map[계정 매핑과 초대 대상 확인]
+  Map --> Tx[방 권한 확인 및 중복 제거]
+  Tx --> PG[(원본 작성 시각과 신규 순번 저장)]
+  PG --> Sync[방 목록 갱신 후 스냅샷 동기화]
+  Sync --> Cache[(SQLite)] --> Timeline[작성 시각순 대화]
+```
+
+- 이름이 유일하면 이전 이메일 주소가 바뀌어도 연결할 수 있다. 동명이인은 계정을 직접 확인한다. 새 그룹이나 방장이 관리하는 그룹에서만 확인한 작성자를 초대하며 기존 대화가 공유된다.
+- 서버를 먼저 갱신한다. 기존 요청은 초대 목록 없이 동작한다. 가져온 이력이 있는 방은 `importCount`가 바뀔 때 최신 구간을 다시 받는다. `chronological=true` 조회는 방 안에서 순번으로 기준 메시지를 찾고 UTC 밀리초와 순번으로 앞뒤를 정한다. 연속 순번 범위는 선언하지 않는다.
+- 기존 메시지 및 이벤트 순번은 유지한다. 과거 이력 행으로 읽음 위치를 전진시키지 않는다. 기존 미연결 작성자를 일괄 변경하지 않는다.

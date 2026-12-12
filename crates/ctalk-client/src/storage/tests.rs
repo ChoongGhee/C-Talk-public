@@ -157,6 +157,7 @@ use ctalk_protocol::{CacheRange, MessageKind, ReadState, RoomEventBody, RoomKind
 
 fn summary(room_id: Uuid, membership_id: Uuid, head: i64) -> RoomSummary {
     RoomSummary {
+        import_count: 0,
         announcement: None,
         cover: None,
         everyone_mentions: true,
