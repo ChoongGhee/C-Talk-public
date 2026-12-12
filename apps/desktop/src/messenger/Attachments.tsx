@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Download, FileText, FolderOpen, Play, Video, X } from 'lucide-react'
 import { ContextMenu, MenuItem, useContextMenu } from '../ContextMenu'
 import { IconButton } from '../ui'
@@ -9,7 +9,8 @@ import {
   type AttachmentSource, type DraftAttachment, type MessageAttachment,
 } from './attachmentTransfer'
 import { useChat } from './store'
-import { useAttachmentViewer } from './AttachmentViewer'
+import { useAttachmentViewer, useMediaPreviewCache } from './AttachmentViewer'
+import type { Preview } from './previewCache'
 
 function DraftPreview({ file, name }: { file: AttachmentSource; name: string }) {
   const [preview, setPreview] = useState('')
@@ -56,7 +57,8 @@ function AttachmentCard({ roomId, messageId, file, visual }: {
   const videoMime = playableVideoType(file)
   const video = Boolean(videoMime)
   const canPreview = size <= maxPreviewSize && (image || video)
-  const [preview, setPreview] = useState<{ url: string; blob: Blob }>()
+  const cache = useMediaPreviewCache()
+  const [preview, setPreview] = useState<Preview>()
   const [previewError, setPreviewError] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const [downloaded, setDownloaded] = useState(false)
@@ -80,20 +82,32 @@ function AttachmentCard({ roomId, messageId, file, visual }: {
     return () => { current = false; window.removeEventListener('focus', check) }
   }, [downloading, reference, userId])
 
-  useEffect(() => {
-    if (!online || !canPreview) return
-    let active = true
-    let url = ''
-    setPreview(undefined)
+  useLayoutEffect(() => {
     setPreviewError(false)
-    void loadAttachmentPreview(reference).then((bytes) => {
-      if (!active) return
-      const blob = new Blob([bytes], { type: videoMime ?? mediaType })
-      url = URL.createObjectURL(blob)
-      setPreview({ url, blob })
-    }).catch(() => { if (active) setPreviewError(true) })
-    return () => { active = false; if (url) URL.revokeObjectURL(url) }
-  }, [reference, mediaType, videoMime, canPreview, online, attempt])
+    const lease = canPreview && cache?.acquire(reference, online ? {
+      size, mimeType: videoMime ?? mediaType, load: () => loadAttachmentPreview(reference),
+    } : undefined)
+    setPreview(lease ? lease.preview : undefined)
+    if (!lease) {
+      setPreviewError(canPreview && online)
+      return
+    }
+    let active = true
+    void lease.ready.then((value) => { if (active) setPreview(value) }, () => {
+      lease.release()
+      if (active) setPreviewError(true)
+    })
+    return () => { active = false; lease.release() }
+  }, [cache, reference, size, mediaType, videoMime, canPreview, online, attempt])
+
+  function previewFailed() {
+    if (preview) cache?.invalidate(reference, preview)
+    setPreviewError(true)
+  }
+
+  function rememberDimensions(width: number, height: number) {
+    if (preview && !preview.dimensions && width > 0 && height > 0) preview.dimensions = { width, height }
+  }
 
   async function fileAction() {
     if (downloading || (!downloaded && !online)) return
@@ -113,7 +127,7 @@ function AttachmentCard({ roomId, messageId, file, visual }: {
   }
 
   function showMedia() {
-    openViewer({ name: file.name, size, video, cached: previewError ? undefined : preview?.blob, reference })
+    openViewer({ name: file.name, size, video, cached: previewError ? undefined : preview, reference })
   }
 
   const fileActionLabel = downloaded ? '파일 열기' : '다운로드'
@@ -126,17 +140,22 @@ function AttachmentCard({ roomId, messageId, file, visual }: {
     onContextMenu={(event) => menu.open(event, null, downloadButton.current ?? event.currentTarget)}
     onKeyDown={(event) => menu.open(event, null, downloadButton.current ?? event.currentTarget)}>
     {image && canPreview && <div className="attachment-preview">
-      {!online ? <small>연결 후 미리보기를 볼 수 있습니다.</small>
-        : previewError ? <button type="button" className="subtle" onClick={() => setAttempt(attempt + 1)}>미리보기 다시 시도</button>
-        : preview ? <button type="button" className="attachment-image-button" aria-label={file.name + ' 확대'} onClick={showMedia}>
-          <img src={preview.url} alt={file.name} onError={() => setPreviewError(true)} />
+      {preview && !previewError ? <button type="button" className="attachment-image-button" aria-label={file.name + ' 확대'} onClick={showMedia}>
+          <img src={preview.url} alt={file.name} width={preview.dimensions?.width} height={preview.dimensions?.height}
+            onLoad={({ currentTarget }) => rememberDimensions(currentTarget.naturalWidth, currentTarget.naturalHeight)}
+            onError={previewFailed} />
         </button>
+        : !online ? <small>연결 후 미리보기를 볼 수 있습니다.</small>
+        : previewError ? <button type="button" className="subtle" onClick={() => setAttempt(attempt + 1)}>미리보기 다시 시도</button>
         : <small>이미지 불러오는 중…</small>}
     </div>}
     {video && <div className="attachment-preview attachment-video-preview">
-      {preview && online && !previewError ? <video src={preview.url} preload="auto" muted playsInline aria-hidden="true"
-        onError={() => setPreviewError(true)} /> : <Video size={30} aria-hidden="true" />}
-      <button type="button" className="media-play" aria-label={file.name + ' 영상 재생'} disabled={!online} onClick={showMedia}>
+      {preview && !previewError ? <video src={preview.url} preload="auto" muted playsInline aria-hidden="true"
+        width={preview.dimensions?.width} height={preview.dimensions?.height}
+        onLoadedMetadata={({ currentTarget }) => rememberDimensions(currentTarget.videoWidth, currentTarget.videoHeight)}
+        onError={previewFailed} /> : <Video size={30} aria-hidden="true" />}
+      <button type="button" className="media-play" aria-label={file.name + ' 영상 재생'}
+        disabled={!online && (!preview || previewError)} onClick={showMedia}>
         <Play size={19} aria-hidden="true" />
       </button>
     </div>}
