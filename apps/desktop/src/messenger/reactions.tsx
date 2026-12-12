@@ -1,3 +1,5 @@
+import { errorMessage } from './bridge'
+import { pickMessengerFile } from './filePicker'
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { Plus, Search, Star } from 'lucide-react'
@@ -233,6 +235,17 @@ function RegisterEmoji({ mode, done, close }: {
     return () => URL.revokeObjectURL(url)
   }, [file, limit])
 
+  async function choose() {
+    setBusy(true)
+    setError('')
+    try {
+      const selected = await pickMessengerFile(mode)
+      if (selected) setFile(selected)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : errorMessage(cause))
+    } finally { setBusy(false) }
+  }
+
   async function register() {
     if (!file || busy || !customEmojiName.test(name)) return
     if (!file.size || file.size > limit) {
@@ -260,9 +273,8 @@ function RegisterEmoji({ mode, done, close }: {
       onError={() => setPreview('')} />}
     <input aria-label={label + ' 이름'} placeholder="이름 (영문 소문자·숫자)" maxLength={24}
       value={name} onChange={(event) => setName(event.target.value.toLowerCase())} />
-    <input type="file" aria-label={label + ' 이미지'}
-      accept={gif ? '.gif,image/gif' : '.png,.gif,.webp,image/png,image/gif,image/webp'}
-      onChange={(event) => { setFile(event.target.files?.[0]); setError('') }} />
+    <button type="button" className="secondary" onClick={() => void choose()}>{label} 이미지 선택</button>
+    {file && <small>{file.name}</small>}
     <small>{gif ? 'GIF' : 'PNG, GIF, WebP'} · 최대 {limitLabel}</small>
     <div><button type="button" onClick={close}>취소</button>
       <button className="primary" type="button" disabled={!file || !customEmojiName.test(name)}

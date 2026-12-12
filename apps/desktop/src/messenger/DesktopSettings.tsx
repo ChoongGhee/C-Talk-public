@@ -157,42 +157,41 @@ export function DesktopSettings({ roomId, category }: {
 
 function DownloadFolderSettings() {
   const [saved, setSaved] = useState<DownloadDirectory>()
-  const [path, setPath] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
     let current = true
     void invoke<DownloadDirectory>('attachment_download_directory').then((directory) => {
-      if (current) { setSaved(directory); setPath(directory.path) }
+      if (current) setSaved(directory)
     }).catch((cause) => { if (current) setError(errorMessage(cause)) })
     return () => { current = false }
   }, [])
 
-  async function save(change: string) {
+  async function save(useDefault: boolean) {
     if (busy) return
     setBusy(true)
     setError('')
     try {
-      const directory = await invoke<DownloadDirectory>('attachment_download_directory', { change })
+      const directory = useDefault
+        ? await invoke<DownloadDirectory>('attachment_download_directory', { change: '' })
+        : await invoke<DownloadDirectory>('choose_download_directory')
       setSaved(directory)
-      setPath(directory.path)
     } catch (cause) { setError(errorMessage(cause)) }
     finally { setBusy(false) }
   }
 
   return <section className="settings-section desktop-settings" aria-labelledby="settings-downloads">
     <h3 id="settings-downloads">첨부파일 다운로드</h3>
-    <form className="download-folder-settings" onSubmit={(event) => { event.preventDefault(); void save(path) }}>
+    <div className="download-folder-settings">
       <label htmlFor="attachment-download-directory">다운로드 폴더</label>
-      <input id="attachment-download-directory" value={path} disabled={!saved || busy}
-        onChange={(event) => setPath(event.target.value)} spellCheck={false} />
+      <input id="attachment-download-directory" value={saved?.path ?? ''} readOnly />
       <div>
-        <button className="primary" disabled={!path.trim() || path.trim() === saved?.path || busy}>경로 저장</button>
-        <button className="secondary" type="button" disabled={!saved || (saved.useDefault && path === saved.path) || busy}
-          onClick={() => void save('')}>기본 폴더 사용</button>
+        <button className="primary" type="button" disabled={!saved || busy} onClick={() => void save(false)}>폴더 선택</button>
+        <button className="secondary" type="button" disabled={!saved || saved.useDefault || busy}
+          onClick={() => void save(true)}>기본 폴더 사용</button>
       </div>
       {error && <small className="error" role="alert">{error}</small>}
-    </form>
+    </div>
   </section>
 }

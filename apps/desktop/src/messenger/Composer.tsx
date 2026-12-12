@@ -1,3 +1,4 @@
+import { hasWindowsPicker, pickWebFiles } from './filePicker'
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import {
@@ -47,7 +48,6 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
   const gifsAvailable = useCustomEmoji()?.gifsAvailable
   const native = useChat((state) => state.native)
   const hasAttachments = Boolean(attachments?.files.length)
-  const picking = useRef<HTMLInputElement>(null)
   const [choosing, setChoosing] = useState(false)
   const canSend = useChat((state) => room ? !state.native || (state.online && !room.archived)
     : !roomId && state.online && peer?.phase === 'new')
@@ -252,10 +252,6 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
   async function chooseFiles() {
     if (!canAttach || choosing) return
     trace('attachment_picker')
-    if (!/Windows/.test(navigator.userAgent)) {
-      picking.current?.click()
-      return
-    }
     const limit = attachmentLimit - (attachments?.files.length ?? 0)
     if (!limit) {
       setError('메시지에 파일을 최대 10개 첨부할 수 있습니다.')
@@ -265,7 +261,7 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
     setChoosing(true)
     setError('')
     try {
-      const files = await chooseAttachmentFiles(limit)
+      const files = await (hasWindowsPicker ? chooseAttachmentFiles(limit) : pickWebFiles('', true))
       const after = useChat.getState()
       if (after.user?.id !== before.user?.id || after.generation !== before.generation) {
         releaseSelectedAttachments(files)
@@ -469,10 +465,6 @@ export function Composer({ room, onSearch, onCommandResponse, directory }: {
         <div className="compose-actions">
           <div>
             {native && <>
-              <input ref={picking} type="file" multiple hidden aria-label="첨부할 파일 선택" onChange={(event) => {
-                attach(Array.from(event.currentTarget.files ?? []))
-                event.currentTarget.value = ''
-              }} />
               <button type="button" className="icon" aria-label="파일 첨부" title="파일 첨부" disabled={!canAttach || choosing}
                 aria-busy={choosing} onClick={() => void chooseFiles()}><Paperclip /></button>
             </>}

@@ -1,3 +1,4 @@
+import { pickMessengerFile } from './filePicker'
 import { useContext, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { ArrowLeft, Bell, FileInput, Monitor, Smile, Stethoscope, UserRound } from 'lucide-react'
@@ -9,13 +10,14 @@ import { QuickReactionsSettings } from './reactions'
 
 function AvatarSettings({ user, online }: { user: Member; online: boolean }) {
   const photo = useContext(AvatarPhotos).get(user.id)
-  const input = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>()
-  async function save(file: File | null) {
+  async function save(remove = false) {
     setBusy(true)
     setFeedback(undefined)
     try {
+      const file = remove ? null : await pickMessengerFile('profile')
+      if (file === undefined) return
       const avatarJpeg = file ? await avatarThumbnail(file) : null
       await invoke('native_set_avatar', { avatarJpeg })
       setFeedback({ text: file ? '프로필 사진을 저장했습니다.' : '기본 아이콘으로 변경했습니다.' })
@@ -28,17 +30,11 @@ function AvatarSettings({ user, online }: { user: Member; online: boolean }) {
     }
   }
   return <div className="settings-avatar-actions">
-    <input ref={input} hidden type="file" accept="image/jpeg,image/png,image/webp"
-      aria-label="프로필 사진 파일" onChange={(event) => {
-        const file = event.currentTarget.files?.[0]
-        event.currentTarget.value = ''
-        if (file) void save(file)
-      }} />
-    <button type="button" className="secondary" disabled={busy || !online} onClick={() => input.current?.click()}>
+    <button type="button" className="secondary" disabled={busy || !online} onClick={() => void save()}>
       {busy ? '변경 중…' : '프로필 사진 변경'}
     </button>
     {photo && <button type="button" className="secondary" disabled={busy || !online}
-      onClick={() => void save(null)}>기본 아이콘으로 변경</button>}
+      onClick={() => void save(true)}>기본 아이콘으로 변경</button>}
     {feedback && <p className={feedback.error ? 'error' : 'muted'} role={feedback.error ? 'alert' : 'status'}>{feedback.text}</p>}
   </div>
 }

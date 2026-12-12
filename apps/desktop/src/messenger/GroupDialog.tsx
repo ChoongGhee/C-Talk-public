@@ -1,3 +1,4 @@
+import { pickMessengerFile } from './filePicker'
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
 import { UserRoundMinus } from 'lucide-react'
 import { IconButton, Modal, SearchField } from '../ui'
@@ -321,7 +322,6 @@ export function RoomAnnouncementEditor({ room, attempts, close }: { room: Room; 
 export function RoomInfoEditor({ room, attempts, close }: { room: Room; attempts: RoomAttempts; close: () => void }) {
   const online = useChat((state) => state.online)
   const id = useId()
-  const picker = useRef<HTMLInputElement>(null)
   const composing = useRef(false)
   const preparingRef = useRef(false)
   const nameKey = 'name:' + room.id
@@ -350,12 +350,14 @@ export function RoomInfoEditor({ room, attempts, close }: { room: Room; attempts
   const replaceCover = !changeCover.attempt && cover !== savedCover
   const canSave = online && !busy && (!changeName || Boolean(name.trim())) && (changeName || replaceCover)
 
-  async function preview(file: File) {
+  async function preview() {
     if (preparingRef.current || busy || changeCover.attempt) return
     preparingRef.current = true
     setPreparing(true)
     setFileError('')
     try {
+      const file = await pickMessengerFile('profile')
+      if (!file) return
       setCover(await avatarThumbnail(file, '채팅방 대표 사진'))
       setCoverConfirmed(false)
     } catch (cause) {
@@ -377,7 +379,7 @@ export function RoomInfoEditor({ room, attempts, close }: { room: Room; attempts
     <form className="native-dialog room-info-editor" onSubmit={submit}>
       <div className="room-cover-preview">
         <button className="room-cover-choice" type="button" aria-label="채팅방 이미지 선택"
-          disabled={busy || Boolean(changeCover.attempt)} onClick={() => picker.current?.click()}>
+          disabled={busy || Boolean(changeCover.attempt)} onClick={() => void preview()}>
           <RoomIcon room={{ ...room, cover: { jpeg: cover } }} />
         </button>
         <div>
@@ -387,12 +389,6 @@ export function RoomInfoEditor({ room, attempts, close }: { room: Room; attempts
             onClick={() => { setCover(null); setCoverConfirmed(false); setFileError('') }}>기본 이미지로 복원</button>}
         </div>
       </div>
-      <input ref={picker} type="file" hidden accept="image/jpeg,image/png,image/webp" aria-label="채팅방 이미지 파일"
-        onChange={(event) => {
-          const file = event.currentTarget.files?.[0]
-          event.currentTarget.value = ''
-          if (file) void preview(file)
-        }} />
       {fileError && <p className="error" role="alert">{fileError}</p>}
       {preparing && <p role="status">이미지를 준비하는 중입니다.</p>}
       {coverConfirmed && <p className="muted" role="status">대표 이미지를 저장했습니다.</p>}

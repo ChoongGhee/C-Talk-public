@@ -103,21 +103,47 @@ pub(crate) async fn attachment_download_directory(
     change: Option<String>,
 ) -> CommandResult<DownloadDirectory> {
     main_window(&window)?;
+    let change = change.map(|text| (!text.trim().is_empty()).then(|| PathBuf::from(text.trim())));
+    update_download_directory(app, change).await
+}
+
+#[tauri::command]
+pub(crate) async fn choose_download_directory(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, Desktop>,
+    selections: State<'_, super::chooser::Selections>,
+) -> CommandResult<DownloadDirectory> {
+    use super::chooser::{pick, Dialog};
+    main_window(&window)?;
+    let initial = directory(&app, &state)?;
+    let next = pick(&window, &selections, Dialog::Folder(initial))
+        .await?
+        .pop();
+    update_download_directory(app, next.map(Some)).await
+}
+
+async fn update_download_directory(
+    app: AppHandle,
+    change: Option<Option<PathBuf>>,
+) -> CommandResult<DownloadDirectory> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Desktop>();
-        if let Some(change) = change {
-            let selected = (!change.trim().is_empty()).then(|| PathBuf::from(change.trim()));
+        if let Some(selected) = change {
             if let Some(path) = &selected {
                 if !path.is_absolute() {
                     return Err(IpcError {
                         code: "download_directory",
-                        message: "다운로드 폴더의 전체 경로를 입력해 주세요.".into(),
+                        message: "다운로드 폴더의 전체 경로가 필요합니다.".into(),
                     });
                 }
                 tempfile::Builder::new()
                     .prefix(".ctalk-check-")
                     .tempfile_in(path)
-                    .map_err(|_| storage())?;
+                    .map_err(|_| IpcError {
+                        code: "download_directory",
+                        message: "선택한 폴더에 파일을 저장할 수 없습니다. 폴더와 쓰기 권한을 확인하세요.".into(),
+                    })?;
             }
             state
                 .preferences

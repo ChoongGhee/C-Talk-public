@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Modal } from '../ui'
-import { trace } from '../diagnostics'
+import { pickMessengerFile } from './filePicker'
 import { errorMessage, type Room } from './bridge'
 import type { DirectorySnapshot } from './MemberDirectory'
 import {
@@ -72,16 +72,17 @@ export function HistoryImport({ rooms, directory, selfId, destinationRoomId, clo
     }
   }
 
-  async function choose(file: File | undefined) {
+  async function choose() {
     const generation = ++read.current
-    setSource(undefined)
-    setAvailable([])
-    setPreview(undefined)
-    setFormat('')
-    setError('')
-    if (!file) return
     setPageBusy(true)
+    setError('')
     try {
+      const file = await pickMessengerFile('history')
+      if (!file || read.current !== generation) return
+      setSource(undefined)
+      setAvailable([])
+      setPreview(undefined)
+      setFormat('')
       const input = await openHistoryFile(file)
       if (read.current !== generation) return
       const matches = detectHistory(input)
@@ -144,9 +145,10 @@ export function HistoryImport({ rooms, directory, selfId, destinationRoomId, clo
             : `메시지 ${receipt.importedCount}건을 추가했습니다. 기존 이력과 겹치는 ${Math.max(0, (preview?.document.messages.length ?? receipt.importedCount) - receipt.importedCount)}건을 건너뛰었습니다.`}</p>
         <button type="button" className="primary" onClick={() => open(receipt.roomId)}>채팅방 열기</button>
       </> : <>
-        <label>이력 파일<input type="file" aria-label="이력 파일" accept=".md,.markdown,.html,.htm,.txt,.json"
-          onClick={() => trace('attachment_picker')}
-          disabled={pageBusy} onChange={(event) => void choose(event.target.files?.[0])} /></label>
+        <div className="history-actions">
+          <button type="button" className="secondary" disabled={pageBusy} onClick={() => void choose()}>이력 파일 선택</button>
+          {source && <span className="muted">{source.name}</span>}
+        </div>
         {source && available.length > 0 && <label>파일 형식
           <select aria-label="파일 형식" value={format} disabled={pageBusy} onChange={(event) => {
             if (event.target.value) prepare(source, event.target.value as HistoryFormat)
