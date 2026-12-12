@@ -19,6 +19,7 @@ import { SearchMarkedText } from './MessageText'
 import type { RoomTool } from './RoomPanel'
 
 const date = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'full' })
+const scrollKeys = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
 
 function canGroup(previous: Message, next: Message) {
   const elapsed = next.sentAt - previous.sentAt
@@ -40,17 +41,38 @@ export const Timeline = memo(function Timeline({ tool }: { tool: RoomTool | null
   const highlight = useChat((state) => state.highlight)
   const bottomTarget = useChat((state) => state.bottomTarget)
   const historical = useChat((state) => state.historical)
+  const browsingSince = useChat((state) => state.browsingSince)
+  const arrivals = useChat((state) => state.arrivals)
   const online = useChat((state) => state.online)
   const roomId = useChat((state) => state.roomId)
   const list = useRef<VirtuosoHandle>(null)
-  const scrollToBottom = useCallback(() => list.current?.scrollToIndex({ index: 'LAST', align: 'end' }), [])
+  const userScrolling = useRef(false)
+  const tailTarget = useRef<string | null>(null)
+  const tailFrame = useRef(0)
+  const handledArrivals = useRef(arrivals)
+  const initialHighlight = useRef(highlight)
+  const handledHighlight = useRef(highlight)
   const scroller = useRef<HTMLElement | null>(null)
+  const stopUserScroll = useCallback(() => { userScrolling.current = false }, [])
+  const cancelTail = useCallback(() => {
+    tailTarget.current = null
+    window.cancelAnimationFrame(tailFrame.current)
+  }, [])
+  function beginUserScroll() {
+    cancelTail()
+    userScrolling.current = true
+  }
+  const setScroller = useCallback((element: HTMLElement | Window | null) => {
+    scroller.current?.removeEventListener('scrollend', stopUserScroll)
+    scroller.current = element instanceof HTMLElement ? element : null
+    scroller.current?.addEventListener('scrollend', stopUserScroll)
+    if (!scroller.current) cancelTail()
+  }, [cancelTail, stopUserScroll])
   const readTimer = useRef<number>(0)
   const readCycle = useRef(0)
   const previousTool = useRef(tool)
   const readingAllowed = useRef(!tool)
   const menuVersion = useRef(0)
-  const [bottom, setBottom] = useState(true)
   const [popup, setPopup] = useState<{
     messageId: string
     roomId: string
@@ -95,6 +117,19 @@ export const Timeline = memo(function Timeline({ tool }: { tool: RoomTool | null
     readingAllowed.current = true
     scheduleRead()
   }
+  function updateScrollMode(viewport: HTMLElement) {
+    if (!userScrolling.current) return
+    const state = useChat.getState()
+    if (state.historical) return
+    const distance = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop
+    // A wider exit threshold keeps a small movement near the latest messages from toggling modes.
+    const returnDistance = Math.max(32, Math.min(96, viewport.clientHeight * 0.12))
+    const browseDistance = Math.max(144, Math.min(320, viewport.clientHeight * 0.5))
+    if (state.browsingSince === null && distance > browseDistance)
+      useChat.setState({ browsingSince: state.arrivals })
+    else if (state.browsingSince !== null && distance <= returnDistance)
+      useChat.setState({ browsingSince: null })
+  }
   useEffect(() => {
     const focusTimeline = (event: FocusEvent) => {
       if (event.target instanceof Node && scroller.current?.contains(event.target)) {
@@ -127,19 +162,53 @@ export const Timeline = memo(function Timeline({ tool }: { tool: RoomTool | null
   useLayoutEffect(() => {
     if (popup && (!menuMessage || !popup.anchor.element.isConnected)) setPopup(null)
   }, [popup, menuMessage])
-  useEffect(() => {
-    if (!bottomTarget || !list.current) return
-    const target = rows.find(({ id }) => id === bottomTarget.messageId)
-    if (!target || (bottomTarget.waitForAttachments && !target.attachments?.length)) return
-    scrollToBottom()
-    useChat.setState((state) => state.bottomTarget === bottomTarget ? { bottomTarget: null } : state)
-  }, [bottomTarget, rows, scrollToBottom])
+  const alignTail = useCallback(() => {
+    if (!tailTarget.current) return
+    window.cancelAnimationFrame(tailFrame.current)
+    tailFrame.current = window.requestAnimationFrame(() => {
+      const target = tailTarget.current
+      const viewport = scroller.current
+      if (!target || !viewport) return
+      if (useChat.getState().rows.at(-1)?.id !== target) {
+        tailTarget.current = null
+        return
+      }
+      // The virtual list may correct its estimated height after rendering the newest row.
+      if (viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop > 1)
+        viewport.scrollTop = viewport.scrollHeight
+    })
+  }, [])
+  const scrollToBottom = useCallback(() => {
+    stopUserScroll()
+    tailTarget.current = useChat.getState().rows.at(-1)?.id ?? null
+    alignTail()
+  }, [alignTail, stopUserScroll])
+  useLayoutEffect(() => {
+    const newArrival = arrivals !== handledArrivals.current
+    handledArrivals.current = arrivals
+    if (!list.current) return
+    if (bottomTarget) {
+      const target = rows.find(({ id }) => id === bottomTarget.messageId)
+      if (target && (!bottomTarget.waitForAttachments || target.attachments?.length)) {
+        scrollToBottom()
+        useChat.setState((state) => state.bottomTarget === bottomTarget
+          ? { bottomTarget: null, browsingSince: null } : state)
+        return
+      }
+    }
+    if (newArrival && browsingSince === null && !historical) scrollToBottom()
+  }, [arrivals, bottomTarget, browsingSince, historical, rows, scrollToBottom])
+  useLayoutEffect(() => {
+    if (highlight && highlight !== handledHighlight.current) {
+      cancelTail()
+      stopUserScroll()
+      const index = useChat.getState().rows.findIndex((row) => row.id === highlight.id)
+      if (index >= 0) list.current?.scrollToIndex({ index, align: 'center' })
+    }
+    handledHighlight.current = highlight
+  }, [cancelTail, highlight, stopUserScroll])
   useEffect(() => {
     if (!highlight) return
-    const index = useChat
-      .getState()
-      .rows.findIndex((row) => row.id === highlight.id)
-    if (index >= 0) list.current?.scrollToIndex({ index, align: 'center' })
     const timer = window.setTimeout(
       () =>
         useChat.setState((state) =>
@@ -158,14 +227,41 @@ export const Timeline = memo(function Timeline({ tool }: { tool: RoomTool | null
       </div>
     )
 
-  const jumpIndex = highlight ? rows.findIndex((row) => row.id === highlight.id) : -1
+  const jumpIndex = initialHighlight.current ? rows.findIndex((row) => row.id === initialHighlight.current?.id) : -1
+  const unseen = browsingSince === null ? 0 : arrivals - browsingSince
   return (
-    <div className="timeline" aria-label="메시지 이력" onPointerUp={readFromTimeline} onWheel={readFromTimeline}>
+    <div className="timeline" aria-label="메시지 이력"
+      onPointerDown={(event) => {
+        if (event.target === scroller.current || (event.pointerType === 'touch' && scroller.current?.contains(event.target as Node)))
+          beginUserScroll()
+        else stopUserScroll()
+      }}
+      onKeyDown={(event) => {
+        if (event.defaultPrevented || event.target !== scroller.current || !scrollKeys.has(event.key)) return
+        if (event.key === 'End' && !historical) {
+          event.preventDefault()
+          useChat.setState({ browsingSince: null })
+          scrollToBottom()
+        } else beginUserScroll()
+      }}
+      onPointerUp={readFromTimeline}
+      onWheel={(event) => {
+        if (!event.ctrlKey && event.deltaY && !event.defaultPrevented && scroller.current?.contains(event.target as Node)) {
+          beginUserScroll()
+          readFromTimeline()
+        }
+      }}
+    >
       {before !== null && (
         <button
           className="older"
           disabled={loadingOlder}
-          onClick={() => void loadOlder()}
+          onClick={() => {
+            cancelTail()
+            stopUserScroll()
+            useChat.setState((state) => ({ browsingSince: state.browsingSince ?? state.arrivals }))
+            void loadOlder()
+          }}
         >
           {loadingOlder ? '불러오는 중…' : '이전 메시지 불러오기'}
         </button>
@@ -173,23 +269,22 @@ export const Timeline = memo(function Timeline({ tool }: { tool: RoomTool | null
       <Virtuoso
         ref={list}
         data={rows}
-        scrollerRef={(element) => { scroller.current = element instanceof HTMLElement ? element : null }}
+        scrollerRef={setScroller}
         firstItemIndex={firstIndex}
         initialTopMostItemIndex={jumpIndex >= 0 ? { index: jumpIndex, align: 'center' }
           : { index: rows.length - 1, align: 'end' }}
-        atBottomStateChange={(atEnd) => {
-          setBottom(atEnd)
-          scheduleRead()
-        }}
-        atBottomThreshold={32}
-        followOutput={(atEnd) => (atEnd && !historical ? 'auto' : false)}
         increaseViewportBy={180}
         computeItemKey={(_, message) => message.id}
-        onScroll={() => {
+        onScroll={(event) => {
+          updateScrollMode(event.currentTarget)
           if (popup) setPopup(null)
           scheduleRead()
         }}
-        rangeChanged={scheduleRead}
+        rangeChanged={() => {
+          alignTail()
+          scheduleRead()
+        }}
+        totalListHeightChanged={alignTail}
         itemContent={(index, message) => {
           const day = date.format(message.sentAt)
           const previous = rows[index - firstIndex - 1]
@@ -222,18 +317,21 @@ export const Timeline = memo(function Timeline({ tool }: { tool: RoomTool | null
           )
         }}
       />
-      {after && <button className="older" disabled={loadingOlder} onClick={() => void loadNewer()}>이후 메시지 불러오기</button>}
-      {(!bottom || historical) && (
+      {after && <button className="older newer" disabled={loadingOlder} onClick={() => void loadNewer()}>이후 메시지 불러오기</button>}
+      {(browsingSince !== null || historical) && (
         <button
           className="jump"
           onClick={() => {
             const state = useChat.getState()
             if (historical) void state.select(state.roomId, state.peer?.phase === 'room' ? state.peer : null)
-            else scrollToBottom()
+            else {
+              useChat.setState({ browsingSince: null })
+              scrollToBottom()
+            }
           }}
         >
           <ArrowDown size={14} />
-          최근 메시지
+          최근 메시지{unseen > 0 && <span className="jump-count">새 메시지 {unseen}개</span>}
         </button>
       )}
       {popup && menuMessage && (

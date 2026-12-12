@@ -1057,6 +1057,9 @@ aside.room-announcement > p {
   position: relative;
   min-height: 0;
 }
+.timeline [data-virtuoso-scroller] {
+  overflow-anchor: none;
+}
 .timeline [data-virtuoso-scroller],
 .room-groups,
 .room-tool-content,
@@ -1681,6 +1684,7 @@ mark.search-match {
 }
 .jump {
   position: absolute;
+  z-index: 3;
   bottom: 9px;
   left: 50%;
   transform: translateX(-50%);
@@ -1693,6 +1697,10 @@ mark.search-match {
   padding: 5px 10px;
   box-shadow: var(--float);
   font-size: 11px;
+}
+.jump-count {
+  color: var(--accent);
+  padding-inline-start: 3px;
 }
 .floating {
   position: fixed;
@@ -2342,6 +2350,12 @@ mark.search-match {
   background: var(--bg);
   color: var(--accent);
   font-size: 11px;
+}
+.older.newer {
+  top: auto;
+  bottom: 8px;
+  left: 22px;
+  transform: none;
 }
 .avatar-placeholder {
   display: grid;

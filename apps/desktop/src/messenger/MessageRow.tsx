@@ -166,7 +166,6 @@ export const MessageRow = memo(function MessageRow({
   const [localChange, setLocalChange] = useState(0)
   const [error, setError] = useState('')
   const pendingClick = useRef(false)
-  const followReaction = useRef<{ id: string; generation: number; highlight: ReturnType<typeof useChat.getState>['highlight'] } | null>(null)
   const article = useRef<HTMLElement>(null)
   const surface = useRef<HTMLDivElement>(null)
   const toolbar = useRef<HTMLDivElement>(null)
@@ -284,20 +283,6 @@ export const MessageRow = memo(function MessageRow({
     }
   }, [enabled, message.roomId, message.id, reactionChange, localChange])
 
-  useLayoutEffect(() => {
-    const follow = followReaction.current
-    if (!follow || !summary.some(({ reaction, members }) =>
-      reaction === follow.id && members.some(({ id }) => id === userId))) return
-    followReaction.current = null
-    const state = useChat.getState()
-    const head = state.rooms.find(({ id }) => id === message.roomId)?.headMessageSeq
-    if (state.generation === follow.generation && (!state.highlight || state.highlight === follow.highlight)
-      && !state.after && state.rows.at(-1)?.id === message.id
-      && (!head || BigInt(message.position) >= BigInt(head))) {
-      useChat.setState({ bottomTarget: { messageId: message.id } })
-    }
-  }, [summary, userId, message])
-
   const active = new Set(
     summary
       .filter((group) => group.members.some((member) => member.id === userId))
@@ -310,12 +295,8 @@ export const MessageRow = memo(function MessageRow({
     if (!enabled || pendingClick.current) return
     pendingClick.current = true
     setError('')
-    const { generation, highlight, rows, after } = useChat.getState()
-    followReaction.current = null
     try {
-      const result = await messenger.toggleReaction(message.roomId, message.id, id)
-      const added = result === true || (typeof result === 'string' && !active.has(id))
-      if (added && !after && rows.at(-1)?.id === message.id) followReaction.current = { id, generation, highlight }
+      await messenger.toggleReaction(message.roomId, message.id, id)
       setLocalChange((value) => value + 1)
     } catch (cause) {
       setError(errorMessage(cause))

@@ -72,6 +72,10 @@ type Store = {
   notice: Notice | null
   replies: Record<string, Message | undefined>
   historical: boolean
+  // Null while following live. Otherwise hold the arrival count from the start of browsing.
+  browsingSince: number | null
+  arrivals: number
+  latestSequence: bigint
   highlight: { id: string; focus?: boolean; searchTerm?: string } | null
   bottomTarget: { messageId: string; waitForAttachments?: boolean } | null
   changes: Record<string, number>
@@ -147,12 +151,25 @@ let readThrough: { roomId: string; sequence: bigint } | null = null
 function resetTimeline() {
   return {
     members: [], rows: [], before: null, after: null, loading: false, loadingOlder: false,
-    error: '', firstIndex: 1000000, historical: false, highlight: null, bottomTarget: null, changes: {},
+    error: '', firstIndex: 1000000, historical: false, browsingSince: null,
+    arrivals: 0, latestSequence: 0n, highlight: null, bottomTarget: null, changes: {},
   }
 }
 
 function oldestMessageSeq(rows: Message[]) {
   return rows.find(({ delivery }) => delivery === 'sent')?.position.toString() ?? null
+}
+
+function latestMessages(state: Store, messages: Message[]) {
+  let { latestSequence, arrivals } = state
+  for (const message of messages) {
+    if (message.delivery !== 'sent') continue
+    const sequence = BigInt(message.position)
+    if (sequence <= state.latestSequence) continue
+    if (sequence > latestSequence) latestSequence = sequence
+    if (!message.system && !message.imported && !message.deleted && message.senderId !== state.user?.id) arrivals++
+  }
+  return { latestSequence, arrivals }
 }
 
 function mergePage(state: Store, incoming: Message[]) {
@@ -223,6 +240,9 @@ export const useChat = create<Store>((set, get) => ({
   notice: null,
   replies: {},
   historical: false,
+  browsingSince: null,
+  arrivals: 0,
+  latestSequence: 0n,
   highlight: null,
   changes: {},
   async initialize() {
@@ -317,25 +337,30 @@ export const useChat = create<Store>((set, get) => ({
     else if (!roomId && !peer && rooms[0]) void get().select(rooms[0].id)
   },
   async refresh() {
-    const {generation, roomId, revision, native, historical, loading} = get()
+    const {generation, roomId, revision, native, loading} = get()
     if (!native || !roomId || loading) return
     try {
       const members = await messenger.members(roomId)
       const page = await messenger.messages(roomId)
       if (get().generation !== generation || get().revision !== revision) return
       const previous = get()
+      const latest = latestMessages(previous, page.items)
       const latestStart = oldestMessageSeq(page.items)
-      if (!historical && latestStart !== null && oldestMessageSeq(previous.rows) !== null) {
-        const boundary = BigInt(latestStart) - 1n
-        if (!previous.rows.some(({ position, delivery }) => delivery === 'sent' && BigInt(position) >= boundary)) {
-          // A large import can advance the recent window past every displayed row.
-          set({ rows: page.items, before: null, after: null, firstIndex: 1000000,
+      const visibleTail = previous.rows.reduce((sequence, row) =>
+        row.delivery === 'sent' ? String(row.position) : sequence, '')
+      if (!previous.historical && latestStart !== null && visibleTail
+        && BigInt(visibleTail) < BigInt(latestStart) - 1n) {
+        // Keep a browsed window intact when the synced tail no longer overlaps it.
+        if (previous.browsingSince !== null) {
+          set({ ...latest, historical: true, after: visibleTail, members })
+        } else {
+          set({ ...latest, rows: page.items, before: null, after: null, firstIndex: 1000000,
             highlight: null, loadingOlder: false, generation: generation + 1, members })
           void confirmOlder()
-          return
         }
+        return
       }
-      const incoming = historical ? page.items.filter((message) => previous.rows.some((row) => row.id === message.id)) : page.items
+      const incoming = previous.historical ? page.items.filter((message) => previous.rows.some((row) => row.id === message.id)) : page.items
       let changes = previous.changes
       for (const row of incoming) {
         const old = previous.rows.find((message) => message.id === row.id)
@@ -352,8 +377,9 @@ export const useChat = create<Store>((set, get) => ({
       const window = mergePage(previous, incoming)
       const failed = nativeChat.failures(roomId).at(-1)
       const error = failed ? '서버에서 요청을 거부했습니다. ' + (failed.receipt?.error?.code ?? '') : previous.error
-      if (window.rows !== previous.rows || roster !== previous.members || changes !== previous.changes || error !== previous.error) {
-        set({ members: roster, ...window, changes, error })
+      if (latest.latestSequence !== previous.latestSequence || window.rows !== previous.rows || roster !== previous.members
+        || changes !== previous.changes || error !== previous.error) {
+        set({ members: roster, ...window, ...latest, changes, error })
         if (oldestMessageSeq(window.rows) !== oldestMessageSeq(previous.rows)) void confirmOlder()
       }
     } catch (error) {
@@ -422,6 +448,7 @@ export const useChat = create<Store>((set, get) => ({
       if (get().generation !== request) return
       set((state) => ({
         rows: merge(state.rows, page.items),
+        latestSequence: latestMessages(state, page.items).latestSequence,
         before: page.before,
         loading: false,
       }))
@@ -730,7 +757,8 @@ export const useChat = create<Store>((set, get) => ({
         changes: { ...changes, [key]: (changes[key] ?? 0) + 1 },
       }))
     } else {
-      const { roomId, user, before, rows, unread, historical, changes } = get()
+      const state = get()
+      const { roomId, user, before, rows, unread, historical, changes } = state
       const message = update.message
       if (message.roomId === roomId) {
         const key = 'message:' + message.id
@@ -738,6 +766,7 @@ export const useChat = create<Store>((set, get) => ({
           ? rows.some((row) => row.id === message.id)
           : before === null || BigInt(message.position) >= BigInt(before)
         set({
+          ...latestMessages(state, [message]),
           changes: { ...changes, [key]: (changes[key] ?? 0) + 1 },
           rows: visible ? merge(rows, [message]) : rows,
         })
@@ -780,7 +809,9 @@ export const useChat = create<Store>((set, get) => ({
     if (get().roomId !== roomId || !stillActive()) return false
     const { generation, rows } = get()
     if (rows.some((row) => row.id === id)) {
-      set({ highlight: { id, focus: takeFocus?.(), searchTerm }, bottomTarget: null })
+      const focus = takeFocus?.()
+      set((state) => ({ highlight: { id, focus, searchTerm }, bottomTarget: null,
+        browsingSince: state.browsingSince ?? state.arrivals }))
       return true
     }
     const target = get().native ? null : await messenger.message(roomId, id)
@@ -801,6 +832,7 @@ export const useChat = create<Store>((set, get) => ({
       loadingOlder: false,
       loading: false,
       historical: true,
+      browsingSince: get().browsingSince ?? get().arrivals,
       highlight: { id, focus: takeFocus?.(), searchTerm },
       bottomTarget: null,
     })
@@ -833,6 +865,6 @@ export const useChat = create<Store>((set, get) => ({
     const state = get()
     if (state.roomId !== roomId) return
     if (state.historical) void state.select(roomId, state.peer?.phase === 'room' ? state.peer : null)
-    else set({ rows: merge(state.rows, [pending]) })
+    else set({ rows: merge(state.rows, [pending]), bottomTarget: { messageId: pending.id } })
   },
 }))
