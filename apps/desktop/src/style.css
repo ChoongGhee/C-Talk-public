@@ -423,6 +423,10 @@ button svg {
   border: 2px solid white;
   box-shadow: 0 0 0 1px var(--muted);
 }
+.presence-dot[data-presence='offline'] {
+  background: var(--bg);
+  border: 1.5px solid var(--muted);
+}
 .presence-dot[data-presence='unknown'] {
   background: var(--bg);
   border: 1px dashed var(--muted);
