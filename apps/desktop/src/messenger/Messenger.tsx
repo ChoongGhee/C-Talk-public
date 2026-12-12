@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   Bot,
@@ -23,6 +24,7 @@ import { trace } from '../diagnostics'
 import { MessageSearch } from './NativeDialogs'
 import { RoomAnnouncementEditor, RoomCreate, RoomInfoEditor, RoomInvite, RoomLeave, RoomMembers } from './GroupDialog'
 import { SettingsView } from './SettingsView'
+import { DesktopPreferencesProvider } from './DesktopSettings'
 import { MemberDirectory, MemberProfileDialog, type DirectoryMember, type DirectorySnapshot } from './MemberDirectory'
 import { RoomIcon, RoomList } from './RoomList'
 import { RoomPanel, roomPanelId, type RoomTool } from './RoomPanel'
@@ -49,6 +51,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
   const native = useChat((state) => state.native)
   const error = useChat((state) => state.error)
   const generation = useChat((state) => state.generation)
+  const viewingLatest = useChat((state) => !state.loading && !state.historical && state.browsingSince === null)
   const peer = useChat((state) => state.peer)
   const revision = network?.snapshot?.cacheRevision
   const directoryRevision = network?.snapshot?.directoryRevision
@@ -104,6 +107,13 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
   }, [])
   const hasAccount = Boolean(network?.snapshot?.user ?? user)
   const visibleRoomId = room?.id
+  const notificationAccount = native ? user?.id : undefined
+  const notificationRoom = viewingLatest && !settingsOpen && !panel && !activeTool && !profileId ? visibleRoomId : undefined
+  useEffect(() => {
+    if (notificationAccount) void invoke('set_viewed_notification_room', {
+      accountId: notificationAccount, roomId: notificationRoom,
+    }).catch(() => {})
+  }, [notificationAccount, notificationRoom, online])
   function openHistoryImport(roomId?: string) {
     setImportRoomId(roomId)
     setPanel('import')
@@ -121,12 +131,22 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
   useEffect(() => {
     setCommandResponse((current) => current?.conversation === composerKey ? current : null)
   }, [composerKey])
-  const selectRoom = useCallback((id: string) => {
+  const selectRoom = useCallback((id: string, confirmReaction = false) => {
     trace('room_selected')
     setSettingsOpen(false)
-    if (settingsOpen && id === useChat.getState().roomId) return
-    void useChat.getState().select(id)
-  }, [settingsOpen])
+    const opening = settingsOpen && id === useChat.getState().roomId
+      ? Promise.resolve() : useChat.getState().select(id)
+    if (confirmReaction && notificationAccount) {
+      void opening.then(() => {
+        const current = useChat.getState()
+        if (current.roomId !== id || current.loading || current.historical || current.browsingSince !== null) return
+        return invoke('set_viewed_notification_room', {
+          accountId: notificationAccount, roomId: id, confirmed: true,
+        })
+      }).catch(() => {})
+    }
+  }, [notificationAccount, settingsOpen])
+  const selectRoomFromList = useCallback((id: string) => selectRoom(id, true), [selectRoom])
   useEffect(() => {
     if (!pendingRoom || !rooms.some((item) => item.id === pendingRoom)) return
     setPendingRoom(null)
@@ -261,7 +281,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
     Math.max(195, Math.min(365, window.innerWidth - 500, value))
 
   return (
-    <CustomEmojiProvider key={user?.id} accountId={user?.id} online={online} enabled={native}><AttachmentViewerProvider accountId={user?.id} roomId={roomId}><AvatarPhotos.Provider value={avatarPhotos}><main
+    <CustomEmojiProvider key={user?.id} accountId={user?.id} online={online} enabled={native}><AttachmentViewerProvider accountId={user?.id} roomId={roomId}><AvatarPhotos.Provider value={avatarPhotos}><DesktopPreferencesProvider accountId={native ? user?.id : undefined}><main
       className="messenger"
       style={{ '--side-width': width + 'px' } as CSSProperties}
     >
@@ -290,7 +310,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
         </div>}
         <div id="sidebar-rooms" className="sidebar-tabpanel" role={native ? 'tabpanel' : undefined}
           aria-labelledby={native ? 'sidebar-tab-rooms' : undefined} hidden={tab !== 'rooms'}>
-          <RoomList previews={previews} select={selectRoom} leave={leaveRoom} createGroup={native ? createGroup : undefined}
+          <RoomList previews={previews} select={selectRoomFromList} leave={leaveRoom} createGroup={native ? createGroup : undefined}
             importHistory={canImport ? () => openHistoryImport() : undefined}
             searchRef={roomSearch} hasPeer={hasPeer} />
         </div>
@@ -472,7 +492,7 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
         {composerKey && <Composer key={composerKey} room={room} onSearch={openRoomSearch} directory={directory}
           onCommandResponse={(content) => setCommandResponse({ conversation: composerKey, content })} />}
       </section>
-      {settingsOpen && <SettingsView user={user} native={native} roomId={room?.id} close={returnToChat}
+      {settingsOpen && <SettingsView user={user} native={native} roomId={room?.selfChat ? undefined : room?.id} close={returnToChat}
         importHistory={canImport ? () => openHistoryImport() : undefined} online={online} />}
       {leavingRoom && <RoomLeave key={leavingRoom.id} room={leavingRoom}
         attempts={roomAttempts.current} close={closeLeave} />}
@@ -485,6 +505,6 @@ function MessengerWorkspace({ network }: { network: NetworkUpdate | null }) {
       {native && room && panel === 'export' && <HistoryExport key={room.id} room={room} close={() => setPanel(null)} />}
       {profile && <MemberProfileDialog member={profile} directory={directory} selfId={user?.id}
         onSelect={selectMember} close={() => setProfileId(null)} />}
-    </main></AvatarPhotos.Provider></AttachmentViewerProvider></CustomEmojiProvider>
+    </main></DesktopPreferencesProvider></AvatarPhotos.Provider></AttachmentViewerProvider></CustomEmojiProvider>
   )
 }

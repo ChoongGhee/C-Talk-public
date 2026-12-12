@@ -17,6 +17,7 @@ use messenger_core::{
 };
 use std::{
     borrow::Cow,
+    collections::HashMap,
     sync::{mpsc::SyncSender, Arc, Mutex},
 };
 use tauri::{
@@ -60,6 +61,24 @@ enum DesktopUpdate {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ReactionRoom {
+    session_id: Uuid,
+    room_id: Uuid,
+    membership_id: Uuid,
+}
+
+impl ReactionRoom {
+    fn is_current(self, snapshot: &Snapshot) -> bool {
+        snapshot.session_id == Some(self.session_id)
+            && snapshot.rooms.as_ref().is_none_or(|rooms| {
+                rooms.rooms.iter().any(|room| {
+                    room.room_id == self.room_id && room.membership_id == self.membership_id
+                })
+            })
+    }
+}
+
 #[derive(Default)]
 struct StreamState {
     hidden: bool,
@@ -67,6 +86,8 @@ struct StreamState {
     exiting: bool,
     unread_session: Option<Uuid>,
     has_unread: bool,
+    reaction_rooms: HashMap<Uuid, ReactionRoom>,
+    viewed_room: Option<ReactionRoom>,
     tray_badged: bool,
     subscriber: Option<(String, Channel<DesktopUpdate>)>,
     open_message: Option<CommittedNotice>,
@@ -815,7 +836,7 @@ fn restore_window(app: &AppHandle) {
 
 const TRAY_ID: &str = "ctalk";
 const TRAY_TOOLTIP: &str = "C:Talk";
-const TRAY_UNREAD_TOOLTIP: &str = "C:Talk · 미확인 메시지";
+const TRAY_UNREAD_TOOLTIP: &str = "C:Talk · 미확인 알림";
 
 fn tray_available(app: &AppHandle) -> bool {
     let state = app.state::<Desktop>();
@@ -924,17 +945,116 @@ fn badged_icon(base: &tauri::image::Image<'_>) -> tauri::image::Image<'static> {
     tauri::image::Image::new_owned(rgba, width, height)
 }
 
+#[tauri::command]
+fn set_viewed_notification_room(
+    app: AppHandle,
+    state: State<'_, Desktop>,
+    account_id: Uuid,
+    room_id: Option<Uuid>,
+    confirmed: Option<bool>,
+) -> CommandResult<()> {
+    let snapshot = state.manager()?.snapshot();
+    if !snapshot.user.as_ref().is_some_and(|user| user.user_id == account_id) {
+        return Ok(());
+    }
+    let viewed = room_id.zip(snapshot.session_id).and_then(|(room_id, session_id)| {
+        let room = snapshot.rooms.as_ref()?.rooms.iter().find(|room| room.room_id == room_id)?;
+        Some(ReactionRoom {
+            session_id,
+            room_id,
+            membership_id: room.membership_id,
+        })
+    });
+    state.updates.0.lock().unwrap().viewed_room = viewed;
+    acknowledge_viewed_reactions(&app, confirmed == Some(true));
+    Ok(())
+}
+
+fn acknowledge_viewed_reactions(app: &AppHandle, confirmed: bool) {
+    let visible = app.get_webview_window("main").is_some_and(|window| {
+        if confirmed {
+            window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(true)
+        } else {
+            windows::is_foreground(&window)
+        }
+    });
+    if !visible {
+        return;
+    }
+    let state = app.state::<Desktop>();
+    let mut updates = state.updates.0.lock().unwrap();
+    let cleared = updates.viewed_room.is_some_and(|room| {
+        updates.reaction_rooms.get(&room.room_id) == Some(&room)
+            && updates.reaction_rooms.remove(&room.room_id).is_some()
+    });
+    drop(updates);
+    if cleared {
+        refresh_tray_badge(app);
+    }
+}
+
+fn start_reaction_badges(manager: Arc<SessionManager>, stream: Arc<Updates>) {
+    let mut notices = manager.subscribe_notices();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let notice = match notices.recv().await {
+                Ok(notice) => notice,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
+            if notice.kind != ctalk_client::NoticeKind::Reaction {
+                continue;
+            }
+            let app = stream.1.clone();
+            let _ = stream.1.run_on_main_thread(move || {
+                let state = app.state::<Desktop>();
+                let Ok(manager) = state.manager() else { return };
+                let snapshot = manager.snapshot();
+                let Some(user) = snapshot.user.as_ref() else { return };
+                let room = ReactionRoom {
+                    session_id: notice.session_id,
+                    room_id: notice.room_id,
+                    membership_id: notice.membership_id,
+                };
+                if snapshot.rooms.is_none() || !room.is_current(&snapshot)
+                    || state.preferences.toast_sound(user.user_id, room.room_id, notice.kind).is_none()
+                {
+                    return;
+                }
+                let foreground = app.get_webview_window("main").is_some_and(|window| windows::is_foreground(&window));
+                let mut updates = state.updates.0.lock().unwrap();
+                if foreground && updates.viewed_room == Some(room) {
+                    return;
+                }
+                let added = updates.reaction_rooms.insert(room.room_id, room) != Some(room);
+                drop(updates);
+                if added {
+                    refresh_tray_badge(&app);
+                }
+            });
+        }
+    });
+}
+
 fn refresh_tray_badge(app: &AppHandle) {
     let state = app.state::<Desktop>();
     let options = state.preferences.options();
+    let snapshot = state.manager().ok().map(SessionManager::snapshot);
+    let (has_attention, badged) = {
+        let mut updates = state.updates.0.lock().unwrap();
+        updates.reaction_rooms.retain(|room_id, room| {
+            snapshot.as_ref().is_some_and(|snapshot| {
+                room.is_current(snapshot) && snapshot.user.as_ref().is_some_and(|user| {
+                    state.preferences.toast_sound(user.user_id, *room_id, ctalk_client::NoticeKind::Reaction).is_some()
+                })
+            })
+        });
+        (updates.has_unread || !updates.reaction_rooms.is_empty(), updates.tray_badged)
+    };
     if !options.show_tray {
         return;
     }
-    let (has_unread, badged) = {
-        let updates = state.updates.0.lock().unwrap();
-        (updates.has_unread, updates.tray_badged)
-    };
-    let next = has_unread && options.unread_badge;
+    let next = has_attention && options.unread_badge;
     if next == badged {
         return;
     }
@@ -977,6 +1097,8 @@ fn resume(app: &AppHandle) {
         updates.publish_client_update();
     }
     state.publish_open_message(&mut updates);
+    drop(updates);
+    acknowledge_viewed_reactions(app, false);
 }
 
 #[cfg(windows)]
@@ -1132,6 +1254,7 @@ fn main() {
                 .is_none()
                 .then(|| connection::load(app.handle()).map(Arc::new));
             if let Some(Ok(manager)) = &network {
+                start_reaction_badges(manager.clone(), updates.clone());
                 #[cfg(windows)]
                 {
                     start_windows_notices(manager.clone(), updates.clone());
@@ -1176,13 +1299,19 @@ fn main() {
                         state.unread_session = snapshot.session_id;
                         let unread_changed = state.has_unread != unread;
                         state.has_unread = unread;
+                        let previous_reactions = state.reaction_rooms.len();
+                        state.reaction_rooms.retain(|_, room| room.is_current(&snapshot));
+                        if state.viewed_room.is_some_and(|room| !room.is_current(&snapshot)) {
+                            state.viewed_room = None;
+                        }
+                        let reaction_changed = state.reaction_rooms.len() != previous_reactions;
                         state.push(DesktopUpdate::Network {
                             kind: "network",
                             snapshot: Some(snapshot),
                             configuration_error: None,
                         });
                         drop(state);
-                        if unread_changed {
+                        if unread_changed || reaction_changed {
                             let app = stream.1.clone();
                             let _ = stream
                                 .1
@@ -1295,6 +1424,7 @@ fn main() {
             admin_request,
             windows::windows_autostart,
             preferences::desktop_settings,
+            set_viewed_notification_room,
             preferences::room_list_preferences,
             open_message_link,
             current_client_version,

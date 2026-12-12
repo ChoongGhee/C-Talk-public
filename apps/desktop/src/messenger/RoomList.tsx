@@ -1,10 +1,10 @@
-import { memo, useCallback, useEffect, useMemo, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type RefObject } from 'react'
+import { memo, useCallback, useMemo, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type RefObject } from 'react'
 import { ArrowLeft, Bell, BellOff, Check, ChevronRight, Ellipsis, FileInput, Folder, FolderPlus, Hash, Layers2, ListFilter, LockKeyhole, LogOut, MessageCircle, Pencil, Plus, Star, Trash2, Users, X } from 'lucide-react'
 import { ContextMenu, MenuItem, useContextMenu, type MenuAnchor } from '../ContextMenu'
 import { IconButton, Modal, SearchField } from '../ui'
 import { avatarJpegPrefix } from './Avatar'
-import { errorMessage, type Room } from './bridge'
-import { desktopSettings } from './DesktopSettings'
+import type { Room } from './bridge'
+import { useDesktopSettings } from './DesktopSettings'
 import type { RoomPreview } from './nativeChat'
 import {
   insertRoom, orderedFolderRooms, placeRoomInFolder, useRoomOrganization,
@@ -26,12 +26,13 @@ const clock = new Intl.DateTimeFormat('ko', { hour: 'numeric', minute: '2-digit'
 const date = new Intl.DateTimeFormat('ko', { month: 'numeric', day: 'numeric' })
 
 const RoomRow = memo(function RoomRow({
-  room, preview, unread, current, draggable, dragging, insertion, onSelect, onMenu,
+  room, preview, unread, current, notifications, draggable, dragging, insertion, onSelect, onMenu,
 }: {
   room: Room
   preview?: RoomPreview
   unread: number
   current: boolean
+  notifications?: boolean
   draggable: boolean
   dragging: boolean
   insertion?: RoomInsertion['side']
@@ -55,12 +56,21 @@ const RoomRow = memo(function RoomRow({
       <span className="room-row-name">{preview?.peerName ?? room.name}</span>
       {summary && <span className="room-row-preview">{summary}</span>}
     </span>
+    {notifications !== undefined && <RoomNotificationIcon enabled={notifications} />}
     {(formatted || unread > 0) && <span className="room-row-tail">
       {formatted && <time dateTime={latest?.createdAt}>{formatted}</time>}
       {unread > 0 && <b className="unread" aria-label={'읽지 않은 메시지 ' + unread + '개'}>{unread}</b>}
     </span>}
   </button>
 })
+
+function RoomNotificationIcon({ enabled }: { enabled: boolean }) {
+  const Icon = enabled ? Bell : BellOff
+  const label = enabled ? '대화방 알림 켜짐' : '대화방 알림 꺼짐'
+  return <span className="room-notification-icon" role="img" aria-label={label} title={label}>
+    <Icon size={13} aria-hidden="true" />
+  </span>
+}
 
 function RoomRowMenu({ room, anchor, close, select, leave, organization }: {
   room: Room
@@ -72,31 +82,9 @@ function RoomRowMenu({ room, anchor, close, select, leave, organization }: {
 }) {
   const native = useChat((state) => state.native)
   const online = useChat((state) => state.online)
-  const [notifications, setNotifications] = useState<boolean | null | undefined>()
-  const [saving, setSaving] = useState(false)
+  const { roomEnabled, pending, saveRoom, error } = useDesktopSettings()
+  const notifications = native && !room.selfChat ? roomEnabled(room.id) : undefined
   const [moving, setMoving] = useState(false)
-  const [error, setError] = useState('')
-  const offersNotifications = native && !room.selfChat
-  useEffect(() => {
-    if (!offersNotifications) return
-    let active = true
-    void desktopSettings(room.id).then((settings) => {
-      if (active) setNotifications(settings.roomNotifications)
-    }).catch((cause) => { if (active) setError(errorMessage(cause)) })
-    return () => { active = false }
-  }, [offersNotifications, room.id])
-
-  async function toggleNotifications(done: () => void) {
-    if (typeof notifications !== 'boolean' || saving) return
-    setSaving(true)
-    setError('')
-    try {
-      const updated = await desktopSettings(room.id, { roomNotifications: !notifications })
-      setNotifications(updated.roomNotifications)
-      done()
-    } catch (cause) { setError(errorMessage(cause)) }
-    finally { setSaving(false) }
-  }
 
   const { preferences, busy, save } = organization
   const favorite = preferences?.favorites.includes(room.id) ?? false
@@ -131,10 +119,10 @@ function RoomRowMenu({ room, anchor, close, select, leave, organization }: {
       {Boolean(preferences?.folders.length) && <MenuItem disabled={busy} onClick={() => setMoving(true)}>
         <Folder size={15} />폴더로 이동
       </MenuItem>}
-      {offersNotifications && notifications !== null && <MenuItem disabled={typeof notifications !== 'boolean' || saving}
-        onClick={() => void toggleNotifications(() => dismiss(true))}>
-        {notifications === true ? <BellOff size={15} /> : <Bell size={15} />}
-        {notifications === undefined ? '대화방 알림' : notifications ? '대화방 알림 끄기' : '대화방 알림 켜기'}
+      {notifications !== undefined && <MenuItem disabled={room.id in pending}
+        onClick={async () => { if (await saveRoom(room.id, !notifications)) dismiss(true) }}>
+        {notifications ? <BellOff size={15} /> : <Bell size={15} />}
+        {notifications ? '대화방 알림 끄기' : '대화방 알림 켜기'}
       </MenuItem>}
       {native && room.kind === 'group' && <MenuItem className="danger" disabled={!online}
         onClick={() => { dismiss(); leave(room.id, anchor.focus) }}><LogOut size={15} />대화방 나가기</MenuItem>}
@@ -193,6 +181,7 @@ export const RoomList = memo(function RoomList({ previews, select, leave, create
   const online = useChat((state) => state.online)
   const accountId = useChat((state) => state.native ? state.user?.id : undefined)
   const organization = useRoomOrganization(accountId)
+  const { roomEnabled } = useDesktopSettings()
   const { preferences, busy, error, save } = organization
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState(false)
@@ -218,6 +207,7 @@ export const RoomList = memo(function RoomList({ previews, select, leave, create
   const menuFolder = menu.target?.value.kind === 'folder' ? preferences?.folders.find(({ id }) => id === menu.target?.value.id) : undefined
   const rows = (items: Room[], section: string) => items.map((room) => <RoomRow key={room.id} room={room} preview={previews[room.id]}
     unread={unread[room.id] ?? 0} current={!hasPeer && roomId === room.id} onSelect={select} onMenu={roomMenu}
+    notifications={room.selfChat ? undefined : roomEnabled(room.id)}
     draggable={canArrange} dragging={dragged === room.id}
     insertion={dropTarget?.section === section && dropTarget.insertion?.roomId === room.id ? dropTarget.insertion.side : undefined} />)
 

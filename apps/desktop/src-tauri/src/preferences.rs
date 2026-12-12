@@ -25,6 +25,30 @@ pub(super) struct Options {
     pub reaction_notifications: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct OptionsPatch {
+    show_tray: Option<bool>,
+    close_to_tray: Option<bool>,
+    unread_badge: Option<bool>,
+    desktop_notifications: Option<bool>,
+    notification_sound: Option<bool>,
+    reaction_notifications: Option<bool>,
+}
+
+impl OptionsPatch {
+    fn apply(self, saved: &mut Options) {
+        *saved = Options {
+            show_tray: self.show_tray.unwrap_or(saved.show_tray),
+            close_to_tray: self.close_to_tray.unwrap_or(saved.close_to_tray),
+            unread_badge: self.unread_badge.unwrap_or(saved.unread_badge),
+            desktop_notifications: self.desktop_notifications.unwrap_or(saved.desktop_notifications),
+            notification_sound: self.notification_sound.unwrap_or(saved.notification_sound),
+            reaction_notifications: self.reaction_notifications.unwrap_or(saved.reaction_notifications),
+        };
+    }
+}
+
 impl Default for Options {
     fn default() -> Self {
         Self {
@@ -161,12 +185,12 @@ impl Preferences {
 
     fn update_desktop(
         &self,
-        options: Option<Options>,
+        options: Option<OptionsPatch>,
         room: Option<(Uuid, Uuid, bool)>,
     ) -> io::Result<()> {
         self.update(|next| {
             if let Some(options) = options {
-                next.options = options;
+                options.apply(&mut next.options);
             }
             if let Some((user, room, enabled)) = room {
                 if enabled {
@@ -217,26 +241,31 @@ pub(super) struct SettingsView {
     options: Options,
     room_notifications: Option<bool>,
     tray_available: bool,
+    muted_room_ids: BTreeSet<Uuid>,
 }
 
 #[tauri::command]
 pub(super) fn desktop_settings(
     app: AppHandle,
     state: State<'_, Desktop>,
+    account_id: Option<Uuid>,
     room_id: Option<Uuid>,
-    options: Option<Options>,
+    options: Option<OptionsPatch>,
     room_notifications: Option<bool>,
 ) -> Result<SettingsView, IpcError> {
-    let room = room_id.and_then(|id| {
-        let snapshot = state.manager().ok()?.snapshot();
-        let user = snapshot.user?.user_id;
-        snapshot
-            .rooms?
-            .rooms
-            .iter()
-            .any(|room| room.room_id == id && !room.self_chat)
-            .then_some((user, id))
-    });
+    let snapshot = state.manager().ok().map(|manager| manager.snapshot());
+    let user = snapshot.as_ref().and_then(|snapshot| snapshot.user.as_ref()).map(|user| user.user_id);
+    if account_id.is_some() && account_id != user {
+        return Err(IpcError {
+            code: "desktop_settings_account_changed",
+            message: "현재 계정의 알림 설정을 확인할 수 없습니다.".into(),
+        });
+    }
+    let room = room_id.zip(user).filter(|(id, _)| {
+        snapshot.as_ref().and_then(|snapshot| snapshot.rooms.as_ref()).is_some_and(|rooms| {
+            rooms.rooms.iter().any(|room| room.room_id == *id && !room.self_chat)
+        })
+    }).map(|(id, user)| (user, id));
     let room_change = room_notifications
         .map(|enabled| {
             room.map(|(user, id)| (user, id, enabled)).ok_or(IpcError {
@@ -245,7 +274,8 @@ pub(super) fn desktop_settings(
             })
         })
         .transpose()?;
-    if options.is_some() || room_change.is_some() {
+    let options_changed = options.is_some();
+    if options_changed || room_change.is_some() {
         state
             .preferences
             .update_desktop(options, room_change)
@@ -254,8 +284,8 @@ pub(super) fn desktop_settings(
                 message: "환경설정을 저장하지 못했습니다.".into(),
             })?;
     }
-    if let Some(options) = options {
-        if !options.show_tray
+    if options_changed {
+        if !state.preferences.options().show_tray
             && app
                 .get_webview_window("main")
                 .is_some_and(|window| !window.is_visible().unwrap_or(false))
@@ -263,6 +293,8 @@ pub(super) fn desktop_settings(
             restore_window(&app);
         }
         sync_tray_visibility(&app);
+    }
+    if options_changed || room_change.is_some() {
         refresh_tray_badge(&app);
     }
     let saved = state.preferences.saved.lock().unwrap();
@@ -270,6 +302,7 @@ pub(super) fn desktop_settings(
         options: saved.options,
         room_notifications: room.map(|(user, id)| !is_muted(&saved, user, id)),
         tray_available: app.tray_by_id(crate::TRAY_ID).is_some(),
+        muted_room_ids: user.and_then(|account| saved.muted_rooms.get(&account)).cloned().unwrap_or_default(),
     })
 }
 
@@ -329,12 +362,9 @@ mod tests {
         let other = Uuid::new_v4();
         let muted = Uuid::new_v4();
         let normal = Uuid::new_v4();
-        let options = Options {
-            show_tray: false,
-            notification_sound: false,
-            reaction_notifications: false,
-            ..Options::default()
-        };
+        let options = serde_json::from_str::<OptionsPatch>(
+            r#"{"showTray":false,"notificationSound":false,"reactionNotifications":false}"#,
+        ).unwrap();
         store
             .update_desktop(Some(options), Some((user, muted, false)))
             .unwrap();

@@ -302,7 +302,14 @@ pub(super) fn notify(app: &AppHandle, notice: CommittedNotice, sound: bool) -> O
                     .manager()
                     .is_ok_and(|manager| manager.accepts_notice(&route))
                 {
-                    state.updates.0.lock().unwrap().open_message = Some(route);
+                    let mut updates = state.updates.0.lock().unwrap();
+                    let cleared = route.kind == ctalk_client::NoticeKind::Reaction
+                        && updates.reaction_rooms.remove(&route.room_id).is_some();
+                    updates.open_message = Some(route);
+                    drop(updates);
+                    if cleared {
+                        super::refresh_tray_badge(&app);
+                    }
                     restore_window(&app);
                 }
             });
