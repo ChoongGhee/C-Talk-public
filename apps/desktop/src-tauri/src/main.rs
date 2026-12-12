@@ -553,7 +553,7 @@ async fn native_tracked_command(
     operation_id: Option<Uuid>,
 ) -> CommandResult<Option<ctalk_protocol::CommandReceipt>> {
     diagnostics::ipc(LoggedCommand::NativeTrackedCommand, operation_id, async {
-        if matches!(&command.body, CommandBody::ReadAdvance { .. })
+        if matches!(&command.body, CommandBody::ReadAdvance { .. } | CommandBody::ThreadReadAdvance { .. })
             && (window.label() != "main" || !windows::is_foreground(&window))
         {
             return Ok(None);
@@ -603,6 +603,26 @@ async fn native_cached_directory(
     state: State<'_, Desktop>,
 ) -> CommandResult<Option<DirectorySnapshot>> {
     Ok(state.manager()?.cached_directory().await?)
+}
+
+#[tauri::command]
+async fn native_thread_page(
+    window: tauri::WebviewWindow,
+    state: State<'_, Desktop>,
+    room_id: Uuid,
+    target: ctalk_protocol::ThreadTarget,
+    before: Option<Seq>,
+    cached: bool,
+) -> CommandResult<Option<ctalk_protocol::ThreadPage>> {
+    if window.label() != "main" || (cached && before.is_some()) {
+        return Err(IpcError { code: "invalid_input", message: "잘못된 댓글 요청입니다.".into() });
+    }
+    let manager = state.manager()?;
+    if cached {
+        Ok(manager.cached_thread_page(room_id, target).await?)
+    } else {
+        Ok(manager.thread_page(room_id, target, before).await?)
+    }
 }
 
 #[tauri::command]
@@ -1409,6 +1429,7 @@ fn main() {
             native_directory,
             native_cached_directory,
             native_set_avatar,
+            native_thread_page,
             native_announcement_history,
             attachments::save_avatar_original,
             attachments::save_cover_original,

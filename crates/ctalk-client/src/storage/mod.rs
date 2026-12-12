@@ -1,5 +1,6 @@
 mod pending;
 mod projection;
+mod threads;
 pub use pending::{Delivery, Pending};
 #[cfg(test)]
 mod tests;
@@ -30,7 +31,7 @@ use uuid::Uuid;
 const QUEUE_CAPACITY: usize = 4096;
 const MAX_BATCH: usize = 100;
 const BATCH_WINDOW: Duration = Duration::from_millis(20);
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StoreError {
@@ -100,6 +101,7 @@ pub(crate) enum Change {
         live: bool,
     },
     Page(Box<MessagePage>),
+    ThreadPage(Box<ctalk_protocol::ThreadPage>),
     Stage(Box<Pending>),
     Receipt(Box<ctalk_protocol::CommandReceipt>),
     MemberRead {
@@ -126,6 +128,7 @@ impl Change {
                 | Self::Directory { .. }
                 | Self::Snapshot(..)
                 | Self::Page(_)
+                | Self::ThreadPage(_)
                 | Self::Stage(_)
                 | Self::Stop
         )
@@ -549,6 +552,9 @@ fn initialize(
     }
     if version < 3 {
         tx.execute_batch(include_str!("directory.sql"))?;
+    }
+    if version < 4 {
+        tx.execute_batch(include_str!("threads.sql"))?;
     }
     if version < SCHEMA_VERSION {
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;

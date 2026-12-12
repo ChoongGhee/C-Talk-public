@@ -10,7 +10,7 @@ fn cursor(room: &RoomSummary, after: i64, limit: Option<usize>) -> RoomCursor {
     }
 }
 
-async fn ready_client(client: &SessionManager) -> Rooms {
+pub(super) async fn ready_client(client: &SessionManager) -> Rooms {
     let mut updates = client.subscribe();
     let snapshot = timeout(
         DEADLINE,

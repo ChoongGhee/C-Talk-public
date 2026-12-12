@@ -18,6 +18,7 @@ mod load;
 mod organization;
 mod room_lifecycle;
 mod synchronization;
+mod threads;
 
 type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const DEADLINE: Duration = Duration::from_secs(5);

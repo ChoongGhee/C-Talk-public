@@ -259,6 +259,49 @@ impl SessionManager {
         self.state.borrow().clone()
     }
 
+    pub async fn thread_page(
+        &self, room: Uuid, target: ctalk_protocol::ThreadTarget, before: Option<Seq>,
+    ) -> Result<Option<ctalk_protocol::ThreadPage>, ClientError> {
+        let session = self.ready_session(false).await?;
+        let (cache, epoch) = self.visible_cache(room)?;
+        let page = self.api.thread_page(&session.session_token, room, target, before).await?;
+        self.finish_session(session.session_id, ())?;
+        if let Some(page) = &page {
+            if page.room_id != room || page.thread.target != target
+                || page.messages.len() > ctalk_protocol::THREAD_PAGE_SIZE {
+                return Err(ClientError::Protocol);
+            }
+            if before.is_none() {
+                let result = cache.write(epoch, storage::Change::ThreadPage(Box::new(page.clone()))).await?;
+                if !result.changed {
+                    let latest = self.cached_thread_page(room, target).await?;
+                    return self.finish_session(session.session_id, latest);
+                }
+            }
+        }
+        if cache.epoch() != epoch {
+            return Err(ClientError::Remote(ErrorCode::RoomNotFound));
+        }
+        if page.is_none() && before.is_none() {
+            // The first reply may have arrived over WSS while this GET was in flight.
+            let latest = self.cached_thread_page(room, target).await?;
+            return self.finish_session(session.session_id, latest);
+        }
+        self.finish_session(session.session_id, page)
+    }
+
+    pub async fn cached_thread_page(
+        &self, room: Uuid, target: ctalk_protocol::ThreadTarget,
+    ) -> Result<Option<ctalk_protocol::ThreadPage>, ClientError> {
+        let (cache, epoch) = self.visible_cache(room)?;
+        let result = cache.thread_page(room, target).await?;
+        let (current, current_epoch) = self.visible_cache(room)?;
+        if current_epoch != epoch || !current.same_writer(&cache) {
+            return Err(ClientError::Remote(ErrorCode::RoomNotFound));
+        }
+        Ok(result)
+    }
+
     pub async fn announcement_history(
         &self, room: Uuid, before: Option<Seq>,
     ) -> Result<ctalk_protocol::AnnouncementPage, ClientError> {
@@ -746,7 +789,11 @@ impl SessionManager {
         }
         let receipt_cache = if matches!(
             &command.body,
-            CommandBody::ReactionSet { .. }
+            CommandBody::ThreadMessageCreate { .. }
+                | CommandBody::ThreadMessageEdit { .. }
+                | CommandBody::ThreadMessageDelete { .. }
+                | CommandBody::ThreadReadAdvance { .. }
+                | CommandBody::ReactionSet { .. }
                 | CommandBody::PollCreate { .. }
                 | CommandBody::PollCreateAnonymous { .. }
                 | CommandBody::PollVote { .. }

@@ -1,5 +1,6 @@
 mod admin;
 mod announcements;
+mod threads;
 mod attachments;
 mod auth;
 mod diagnostics;

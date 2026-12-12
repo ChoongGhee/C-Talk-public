@@ -291,6 +291,7 @@ async fn update_room(
             command_id: None,
             occurred_at: timestamp(OffsetDateTime::now_utc()),
             payload: RoomEventBody::RoomUpdated {
+                thread_change: None,
                 name: room.name.clone(),
                 archived: room.archived,
                 announcement: None,

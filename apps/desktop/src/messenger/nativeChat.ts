@@ -23,6 +23,16 @@ type ServerMessage = {
   reactions: { reactionId: string; userIds: string[] }[]; poll: Poll | null
   attachments?: MessageAttachment[]
 }
+export type ThreadTarget = { kind: 'announcement'; id: string }
+export type ThreadPage = {
+  roomId: string; membershipId: string; asOfEventSeq: string
+  thread: { threadId: string; target: ThreadTarget; headSeq: string; messageCount: string }
+  lastReadSeq: string; nextBefore: string | null
+  messages: {
+    messageId: string; seq: string; senderId: string; senderName: string; text: string | null
+    createdAt: string; editedAt: string | null; deletedAt: string | null
+  }[]
+}
 type WireBody = { kind: string; data: Record<string, unknown> }
 type InteractionKind = 'reaction.set' | 'poll.vote' | 'poll.close'
 export type TrackedCommand = WireBody & { commandId: string; roomId: string | null }
@@ -142,6 +152,8 @@ async function submitInteraction(roomId: string, id: string, kind: InteractionKi
 
 export const nativeChat = {
   command: sendCommand,
+  threadPage: (roomId: string, target: ThreadTarget, before: string | null = null, cached = false) =>
+    invoke<ThreadPage | null>('native_thread_page', { roomId, target, before, cached }),
   track: (command: TrackedCommand, retry: boolean) =>
     loggedInvoke<Receipt | null>('native_tracked_command', { command, retry }),
   pendingPoll: async (roomId: string, title: string, labels: string[], anonymous: boolean) => {
@@ -232,6 +244,6 @@ export const nativeChat = {
     page(await invoke<ServerPage>('native_newer', { roomId, after })),
   directory: () => invoke<{ userId: string; displayName: string }[]>('native_directory'),
   failures: (roomId: string) => (pendingByRoom.get(roomId) ?? []).filter((entry) =>
-    entry.delivery === 'failed' && entry.command.kind !== 'message.create' && entry.command.kind !== 'poll.create'
+    entry.delivery === 'failed' && !entry.command.kind.startsWith('thread.') && entry.command.kind !== 'message.create' && entry.command.kind !== 'poll.create'
     && entry.command.kind !== 'poll.create.anonymous' && entry.command.kind !== 'reaction.set' && !isPollChange(entry.command.kind)),
 }

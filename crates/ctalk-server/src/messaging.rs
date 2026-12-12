@@ -201,11 +201,17 @@ async fn apply(
     } else {
         let (room, (membership_id, owner)) = context.ok_or(ApiError(Code::InvalidRequest))?;
         let room_id = room.room_id;
-        if room.archived && !matches!(body, RoomArchive { .. } | ReadAdvance { .. } | RoomLeave {})
+        if room.archived && !matches!(body, RoomArchive { .. } | ReadAdvance { .. } | ThreadReadAdvance { .. } | RoomLeave {})
         {
             return Err(ApiError(Code::RoomArchived));
         }
         match body {
+            ThreadMessageCreate { .. } | ThreadMessageEdit { .. } | ThreadMessageDelete { .. } =>
+                (crate::threads::apply(db, &room, actor, body).await?, vec![]),
+            ThreadReadAdvance { thread_id, last_read_seq } => {
+                crate::threads::read(db, room_id, actor, membership_id, *thread_id, *last_read_seq).await?;
+                return Ok(None);
+            }
             RoomRename { name } => (rooms::rename(db, &room, owner, name).await?, vec![]),
             RoomAnnouncementSet { text } => {
                 let event = match text {

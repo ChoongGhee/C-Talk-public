@@ -311,6 +311,7 @@ fn apply(
             room.archived = *archived;
             (
                 RoomEventBody::RoomUpdated {
+                    thread_change: None,
                     name: room.name.clone(),
                     archived: *archived,
                     announcement: None,
@@ -330,6 +331,7 @@ fn apply(
             room.announcement = text.map(str::to_owned);
             (
                 RoomEventBody::RoomUpdated {
+                    thread_change: None,
                     name: room.name.clone(),
                     archived: room.archived,
                     announcement: Some(RoomAnnouncement {
@@ -357,6 +359,7 @@ fn apply(
             room.cover_jpeg.clone_from(jpeg);
             (
                 RoomEventBody::RoomUpdated {
+                    thread_change: None,
                     name: room.name.clone(),
                     archived: room.archived,
                     announcement: None,

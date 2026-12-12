@@ -120,7 +120,14 @@ pub async fn system_message(
     })
 }
 
-async fn validate_text(
+pub(crate) fn require_author(sender: Uuid, actor: Uuid) -> Result<(), ApiError> {
+    if sender != actor {
+        return Err(ApiError(Code::Forbidden));
+    }
+    Ok(())
+}
+
+pub(crate) async fn validate_text(
     db: &mut PgConnection,
     room: &Room,
     text: &str,
@@ -318,9 +325,8 @@ pub async fn apply(
     if matches!(
         body,
         MessageEdit { .. } | MessageDelete { .. } | PollClose { .. }
-    ) && sender != actor
-    {
-        return Err(ApiError(Code::Forbidden));
+    ) {
+        require_author(sender, actor)?;
     }
     if kind == "deleted" {
         return if matches!(body, MessageDelete { .. }) {

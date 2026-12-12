@@ -256,6 +256,8 @@ pub enum RoomEventBody {
     },
     #[serde(rename = "room.updated")]
     RoomUpdated {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_change: Option<Box<crate::ThreadChange>>,
         name: String,
         archived: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -59,7 +59,7 @@ async fn live_notices_follow_commit_and_do_not_repeat() {
             .unwrap();
         assert_eq!(
             (notice.room_id, notice.message_id, notice.kind),
-            (room, id, kind)
+            (room, Some(id), kind)
         );
         assert!(receiver.accepts_notice(&notice));
         assert!(!sender.accepts_notice(&notice));

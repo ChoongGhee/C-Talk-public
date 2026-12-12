@@ -20,6 +20,7 @@ fn room_event(
     notify: bool,
 ) -> RoomEventBody {
     RoomEventBody::RoomUpdated {
+        thread_change: None,
         name: room.name.clone(),
         archived: room.archived,
         announcement: Some(RoomAnnouncement {

@@ -48,7 +48,7 @@ async fn opens_and_reuses_cache_past_windows_path_limit() {
 
 #[tokio::test]
 async fn upgrades_cache_and_preserves_history_and_cursor() {
-    for old_version in [1, 2] {
+    for old_version in [1, 2, 3] {
         verify_upgrade(old_version).await;
     }
 }
@@ -64,7 +64,10 @@ async fn verify_upgrade(old_version: i64) {
         let mut db = Connection::open(&path).unwrap();
         let tx = db.transaction().unwrap();
         tx.execute_batch(include_str!("schema.sql")).unwrap();
-        if old_version == 2 {
+        if old_version == 3 {
+            tx.execute_batch(include_str!("directory.sql")).unwrap();
+        }
+        if old_version >= 2 {
             tx.execute_batch("ALTER TABLE pending_messages ADD COLUMN receipt TEXT;")
                 .unwrap();
         }
@@ -138,7 +141,7 @@ async fn verify_upgrade(old_version: i64) {
             .unwrap()
             .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
-        3
+        super::SCHEMA_VERSION
     );
     let cache = Cache::open(path, "fixture".into(), user, 200)
         .await
@@ -251,6 +254,65 @@ fn events(room_id: Uuid, membership_id: Uuid, events: Vec<RoomEvent>) -> Change 
 }
 
 #[tokio::test]
+async fn thread_tail_is_bounded_and_replay_does_not_restore_deleted_text() {
+    use ctalk_protocol::{RoomEventBody, Thread, ThreadTarget, ThreadMessage, ThreadChange, ThreadPage, THREAD_PAGE_SIZE};
+    let root = tempfile::tempdir().unwrap();
+    let room = Uuid::new_v4();
+    let membership = Uuid::new_v4();
+    let sender = Uuid::new_v4();
+    let user = Uuid::new_v4();
+    let target = ThreadTarget::Announcement(Uuid::new_v4());
+    let thread_id = Uuid::new_v4();
+    let path = root.path().join("cache.sqlite3");
+    let cache = Cache::open(path.clone(), "threads".into(), user, 200).await.unwrap();
+    init(&cache, summary(room, membership, 0), 0).await;
+    let mut changes = Vec::new();
+    let limit = THREAD_PAGE_SIZE as i64;
+    for seq in 1..=limit+1 {
+        let change = ThreadChange {
+            thread: Thread { thread_id, target, head_seq: Seq(seq), message_count: Seq(seq) },
+            message: ThreadMessage {
+                message_id: Uuid::new_v4(), seq: Seq(seq), sender_id: sender, sender_name: "Bob".into(),
+                text: Some("original".into()), created_at: String::new(), edited_at: None, deleted_at: None,
+            },
+        };
+        let mut entry = event(message(room, seq), seq);
+        entry.payload = RoomEventBody::RoomUpdated {
+            name: "unchanged".into(), archived: false, announcement: None, cover: None,
+            thread_change: Some(Box::new(change)),
+        };
+        changes.push(entry);
+    }
+    let mut removed = changes.last().unwrap().clone();
+    let RoomEventBody::RoomUpdated { thread_change: Some(delta), .. } = &mut removed.payload else {unreachable!()};
+    delta.message.text = None;
+    delta.message.deleted_at = Some("deleted".into());
+    delta.thread.message_count = Seq(limit);
+    removed.event_seq = Seq(limit+2);
+    removed.event_id = Uuid::new_v4();
+    let applied = cache.write(Seq(1), events(room, membership, changes)).await.unwrap();
+    assert!(applied.notices.is_empty());
+    assert!(cache.messages(room, None, 100).await.unwrap().is_empty());
+    let old: ThreadPage = cache.thread_page(room, target).await.unwrap().unwrap();
+    assert_eq!(old.messages.len(), THREAD_PAGE_SIZE);
+    assert_eq!(old.next_before, Some(Seq(2)));
+    cache.write(Seq(1), events(room, membership, vec![removed.clone(),removed])).await.unwrap();
+    let late = cache.write(Seq(1), Change::ThreadPage(Box::new(old))).await.unwrap();
+    assert!(!late.changed);
+    cache.shutdown().await.unwrap();
+    let cache = Cache::open(path, "threads".into(), user, 200).await.unwrap();
+    let restored = cache.thread_page(room, target).await.unwrap().unwrap();
+    assert!(restored.messages.last().unwrap().text.is_none());
+    assert_eq!(restored.thread.message_count, Seq(limit));
+    cache.observe_epoch(Seq(2));
+    cache.write(Seq(2), Change::Inventory(Rooms {
+        membership_version: Seq(2), rooms: vec![summary(room, Uuid::new_v4(), 0)],
+    })).await.unwrap();
+    assert!(cache.thread_page(room, target).await.unwrap().is_none());
+    cache.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn live_notices_target_everyone_and_ignore_replayed_or_own_reactions() {
     use crate::NoticeKind;
     use ctalk_protocol::MentionView;
@@ -353,6 +415,7 @@ async fn announcement_notices_only_target_live_opt_in_updates_once() {
         command_id: None,
         occurred_at: String::new(),
         payload: RoomEventBody::RoomUpdated {
+            thread_change: None,
             name: "Room".into(),
             archived: false,
             announcement: Some(RoomAnnouncement {
@@ -410,6 +473,7 @@ async fn room_details_preserve_legacy_updates_and_persist_clear() {
         payload,
     };
     let details = |text, jpeg| RoomEventBody::RoomUpdated {
+        thread_change: None,
         name: "fixture".into(),
         archived: false,
         announcement: Some(RoomAnnouncement { text, ..RoomAnnouncement::default() }),

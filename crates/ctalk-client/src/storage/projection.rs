@@ -255,6 +255,11 @@ fn snapshot(tx: &Transaction<'_>, snapshot: &RoomSnapshot, allow_rewind: bool) -
         Some(snapshot.room.head_message_seq),
     )?;
     let key = id.to_string();
+    // Room snapshots do not include threads. A skipped event range could contain
+    // edits or deletions, so invalidate those projections until the next page read.
+    if current_cursor(tx, id)? != Some(snapshot.snapshot_event_seq) {
+        tx.execute("DELETE FROM thread_heads WHERE room_id=?1", [&key])?;
+    }
     for table in [
         "messages",
         "room_members",
@@ -489,7 +494,12 @@ fn project(
             archived,
             announcement,
             cover,
+            thread_change,
         } => {
+            if let Some(change) = thread_change {
+                super::threads::project(tx, room, event.event_seq, change)?;
+                return Ok(());
+            }
             if event.event_seq > summary.head_event_seq {
                 summary.name = name.clone();
                 summary.archived = *archived;
@@ -712,6 +722,7 @@ pub(super) fn apply(
             }
             return Ok(result);
         }
+        Change::ThreadPage(page) => return super::threads::save_page(tx, page),
         Change::Page(page) => {
             let Some(summary) = room(tx, page.room_id)? else {
                 return Err(StoreError::Stale);

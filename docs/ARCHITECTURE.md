@@ -45,3 +45,23 @@ sequenceDiagram
 ```
 
 코드에서 따라가기 · [UI 상태](../apps/desktop/src/messenger/store.ts) → [Tauri 명령](../apps/desktop/src-tauri/src/main.rs) → [클라이언트](../crates/ctalk-client/src/lib.rs) → [서버 명령](../crates/ctalk-server/src/messaging.rs)
+
+## 공지와 Thread
+
+```mermaid
+flowchart LR
+    A[공지 UUID] --> T[Thread]
+    T --> M[댓글 순번과 작성자]
+    T --> R[참여 이력별 읽음 위치]
+    M --> E[방 이벤트의 threadChange]
+    E --> C[(계정별 SQLite)]
+    T -->|이전 댓글 조회| P[50건 단위 페이지]
+```
+
+- 첫 댓글을 등록할 때 같은 트랜잭션에서 Thread를 생성합니다. 한 방의 같은 대상에는 Thread가 하나만 존재합니다. 현재 지원하는 대상은 공지이며, 고정 해제 후에도 원래 공지 UUID와 대화가 유지됩니다.
+- `thread.message.create`는 대상의 종류와 ID를 받습니다. `thread.message.edit`과 `thread.message.delete`는 Thread ID와 댓글 ID를 받습니다. 서버가 방 참여 여부를 확인하며 작성자만 수정·삭제합니다. 재시도는 같은 명령 ID를 사용합니다.
+- 변경은 `room.updated`의 선택 필드 `threadChange`로 전달됩니다. 방 이벤트 커서만 전진합니다. 일반 메시지 순번·읽음 수는 그대로 유지됩니다. 삭제한 댓글은 순번과 삭제 시각을 남기고 본문을 비웁니다. 댓글 수는 삭제 항목을 제외합니다.
+- `thread.read.advance`는 본인의 해당 Thread 읽음 위치만 앞으로 옮깁니다. 방을 나가면 읽음 위치가 초기화됩니다. 댓글 알림과 구독 기능은 제공하지 않습니다.
+- `GET /api/v1/rooms/{roomId}/threads/announcement/{id}`는 현재 참여자의 읽음 위치와 최근 50개 항목을 반환합니다. Thread가 없으면 `null`입니다. 응답의 `nextBefore`를 다음 조회의 `before`로 지정합니다. 앱의 `native_thread_page`에서 `cached: true`는 로컬 최신 페이지 전용입니다. 캐시가 없거나 불완전하면 서버에 다시 조회해야 합니다.
+- PostgreSQL [0021](../crates/ctalk-server/migrations/0021_threads.sql)과 SQLite [스키마 4](../crates/ctalk-client/src/storage/threads.sql)를 사용합니다. 방별 최근 Thread 32개, Thread별 최신 50개 항목을 캐시합니다. 방 재동기화에서 이벤트 구간을 건너뛰면 해당 캐시를 비웁니다. 스키마 3까지만 지원하는 구형 앱은 업그레이드된 캐시를 열 수 없습니다.
+- 합성 계정용 간이 시험 서버는 Thread를 제공하지 않습니다. [통합 테스트](../crates/ctalk-server/src/tests/messaging/threads.rs)는 격리된 PostgreSQL과 실제 서버의 TLS 및 WebSocket 경로를 사용합니다.

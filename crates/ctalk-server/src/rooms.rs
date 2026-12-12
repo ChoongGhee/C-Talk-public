@@ -283,6 +283,7 @@ pub async fn set_archived(
     sqlx::query("UPDATE rooms SET archived_at=CASE WHEN $2 THEN statement_timestamp() ELSE NULL END WHERE room_id=$1")
         .bind(room.room_id).bind(archived).execute(db).await?;
     Ok(Some(RoomEventBody::RoomUpdated {
+        thread_change: None,
         name: room.name.clone(),
         archived,
         announcement: None,
@@ -309,6 +310,7 @@ pub async fn rename(
         .execute(db)
         .await?;
     Ok(Some(RoomEventBody::RoomUpdated {
+        thread_change: None,
         name: name.into(),
         archived: room.archived,
         announcement: None,
@@ -343,6 +345,7 @@ pub async fn set_cover(
     .await?;
     Ok(
         (updated.rows_affected() > 0).then(|| RoomEventBody::RoomUpdated {
+            thread_change: None,
             name: room.name.clone(),
             archived: room.archived,
             announcement: None,
@@ -529,6 +532,11 @@ pub async fn leave(
     if room.direct {
         return Err(ApiError(Code::Forbidden));
     }
+    sqlx::query("DELETE FROM thread_reads WHERE room_id=$1 AND user_id=$2")
+        .bind(room.room_id)
+        .bind(actor)
+        .execute(&mut *db)
+        .await?;
     sqlx::query("DELETE FROM read_states WHERE room_id=$1 AND user_id=$2")
         .bind(room.room_id)
         .bind(actor)
@@ -610,6 +618,11 @@ pub async fn update_members(
         return Ok((None, vec![]));
     }
     let candidates = profiles(db, &new_ids).await?;
+    sqlx::query("DELETE FROM thread_reads WHERE room_id = $1 AND user_id = ANY($2)")
+        .bind(room.room_id)
+        .bind(&removed)
+        .execute(&mut *db)
+        .await?;
     sqlx::query("DELETE FROM read_states WHERE room_id = $1 AND user_id = ANY($2)")
         .bind(room.room_id)
         .bind(&removed)

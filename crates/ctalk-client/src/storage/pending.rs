@@ -109,6 +109,12 @@ pub(super) fn receipt(tx: &Transaction<'_>, receipt: &CommandReceipt) -> Result<
             ..Applied::default()
         });
     }
+    if let (Some(room), CommandBody::ThreadReadAdvance { thread_id, last_read_seq }) =
+        (receipt.room_id, &pending.command.body)
+    {
+        tx.execute("UPDATE thread_heads SET last_read=max(last_read,?3) WHERE room_id=?1 AND thread_id=?2",
+            params![room.to_string(), thread_id.to_string(), last_read_seq.0])?;
+    }
     if let Some(read) = &receipt.read_state {
         if let Some(mut room) = super::projection::room(tx, read.room_id)? {
             if room.membership_id == read.membership_id

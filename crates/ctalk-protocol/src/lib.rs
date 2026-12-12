@@ -8,6 +8,8 @@ mod commands;
 mod directory;
 mod history_archive;
 mod sync;
+mod threads;
+pub use threads::*;
 pub use admin::*;
 pub use commands::*;
 pub use directory::*;

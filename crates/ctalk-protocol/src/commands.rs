@@ -41,6 +41,14 @@ pub enum CommandBody {
     },
     #[serde(rename = "room.announcement.unpin")]
     RoomAnnouncementUnpin { announcement_id: Uuid },
+    #[serde(rename = "thread.message.create")]
+    ThreadMessageCreate { target: crate::ThreadTarget, message_id: Uuid, text: String },
+    #[serde(rename = "thread.message.edit")]
+    ThreadMessageEdit { thread_id: Uuid, message_id: Uuid, text: String },
+    #[serde(rename = "thread.message.delete")]
+    ThreadMessageDelete { thread_id: Uuid, message_id: Uuid },
+    #[serde(rename = "thread.read.advance")]
+    ThreadReadAdvance { thread_id: Uuid, last_read_seq: Seq },
     #[serde(rename = "room.cover.set")]
     RoomCoverSet { jpeg: Option<String> },
     #[serde(rename = "room.leave")]
