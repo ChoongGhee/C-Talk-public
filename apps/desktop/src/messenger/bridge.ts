@@ -16,6 +16,7 @@ export type Room = {
   archived?: boolean
   announcement?: { text: string | null; announcementId?: string; managed?: boolean }
   cover?: { jpeg: string | null }
+  multiplePolls?: boolean
   everyoneMentions?: boolean
   importCount?: number
   headEventSeq?: string
@@ -50,6 +51,9 @@ export type Message = {
 export type PollSnapshot = {
   title: string
   anonymous?: boolean
+  multiple?: boolean
+  participantCount?: number
+  selections?: string[]
   options: { id: string; label: string; count: number; voters?: { id: string; name: string }[] }[]
   mine: string | null
   closed: boolean
@@ -79,7 +83,7 @@ export type NetworkUpdate = {
     certificateChanged?: boolean
     user: { userId: string; displayName: string; role: 'USER' | 'ADMIN' } | null
     rooms: { rooms: { roomId: string; name: string; kind: 'direct' | 'group'; selfChat?: boolean; archived: boolean; importCount?: number; headEventSeq: string; headMessageSeq: string; unreadCount: number; readState: { membershipId: string; lastReadMessageSeq: string };
-      memberReads?: MemberReadCursor[] | null; announcement?: Room['announcement']; cover?: Room['cover']; everyoneMentions?: boolean }[] } | null
+      memberReads?: MemberReadCursor[] | null; announcement?: Room['announcement']; cover?: Room['cover']; everyoneMentions?: boolean; multiplePolls?: boolean }[] } | null
     reason: string | null
     cacheRevision: number
     directoryRevision: number

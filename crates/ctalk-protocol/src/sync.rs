@@ -193,6 +193,10 @@ pub struct ReactionView {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PollView {
+    #[serde(default)]
+    pub multiple: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub participant_count: Option<u32>,
     pub title: String,
     pub options: Vec<PollOptionView>,
     pub votes: Vec<VoteView>,

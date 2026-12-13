@@ -54,6 +54,9 @@ pub async fn views(
                  FROM attachments a WHERE a.room_id=m.room_id AND a.message_id=m.message_id
                    AND m.deleted_at IS NULL),'[]') AS attachments,
            (SELECT jsonb_build_object('title',title,'closedEventSeq',closed_event_seq::text,'anonymous',p.anonymous,
+               'multiple',p.multiple,
+               'participantCount',CASE WHEN p.multiple THEN (SELECT count(DISTINCT user_id)
+                   FROM poll_votes WHERE room_id=m.room_id AND message_id=m.message_id) END,
                'options', (SELECT jsonb_agg(jsonb_build_object('optionId',option_id,'label',label) ORDER BY ordinal)
                    FROM poll_options WHERE room_id=m.room_id AND message_id=m.message_id),
                'votes', CASE WHEN p.anonymous THEN '[]'::jsonb ELSE COALESCE(
@@ -230,8 +233,9 @@ pub async fn apply(
     .bind(id)
     .fetch_optional(&mut *db)
     .await?;
-    let anonymous_poll = matches!(body, PollCreateAnonymous { .. });
-    let creation = anonymous_poll
+    let multiple = matches!(body, PollCreateMultiple { .. });
+    let anonymous_poll = matches!(body, PollCreateAnonymous { .. } | PollCreateMultiple { anonymous: true, .. });
+    let creation = multiple || anonymous_poll
         || matches!(body, MessageCreate { .. } | MessageGifCreate { .. } | PollCreate { .. });
     if creation {
         if id.get_version_num() != 4 {
@@ -259,7 +263,8 @@ pub async fn apply(
             }
             MessageGifCreate { reply_to_message_id, .. } =>
                 (Some(""), *reply_to_message_id, &[][..], None, &[][..]),
-            PollCreate { title, options, .. } | PollCreateAnonymous { title, options, .. } => {
+            PollCreate { title, options, .. } | PollCreateAnonymous { title, options, .. }
+            | PollCreateMultiple { title, options, .. } => {
                 if !valid_poll(title.trim(), options) {
                     return Err(ApiError(Code::InvalidRequest));
                 }
@@ -296,11 +301,12 @@ pub async fn apply(
             attachments::emoji::attach_gif(db, rid, actor, id, name).await?;
         }
         if let Some((title, options, anonymous)) = poll {
-            sqlx::query("INSERT INTO polls(room_id,message_id,title,anonymous) VALUES($1,$2,$3,$4)")
+            sqlx::query("INSERT INTO polls(room_id,message_id,title,anonymous,multiple) VALUES($1,$2,$3,$4,$5)")
                 .bind(rid)
                 .bind(id)
                 .bind(title)
                 .bind(anonymous)
+                .bind(multiple)
                 .execute(&mut *db)
                 .await?;
             for (position, option) in options.iter().enumerate() {
@@ -429,9 +435,9 @@ pub async fn apply(
                 target_author_id: (!imported).then_some(sender),
             }
         }
-        PollVote { option_id, .. } => {
-            let (closed, anonymous) = sqlx::query_as::<_, (Option<i64>, bool)>(
-                "SELECT closed_event_seq,anonymous FROM polls WHERE room_id=$1 AND message_id=$2",
+        PollVote { option_id, .. } | PollChoiceSet { option_id, .. } => {
+            let (closed, anonymous, multiple) = sqlx::query_as::<_, (Option<i64>, bool, bool)>(
+                "SELECT closed_event_seq,anonymous,multiple FROM polls WHERE room_id=$1 AND message_id=$2",
             )
             .bind(rid)
             .bind(id)
@@ -441,6 +447,10 @@ pub async fn apply(
             if closed.is_some() {
                 return Err(ApiError(Code::PollClosed));
             }
+            if multiple != matches!(body, PollChoiceSet { .. })
+                || matches!(body, PollChoiceSet { option_id: None, active: true, .. }) {
+                return Err(ApiError(Code::InvalidRequest));
+            }
             let changed = if let Some(option) = option_id {
                 let valid: bool = sqlx::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM poll_options WHERE room_id=$1 AND message_id=$2 AND option_id=$3)",
@@ -448,10 +458,17 @@ pub async fn apply(
                 if !valid {
                     return Err(ApiError(Code::InvalidRequest));
                 }
-                sqlx::query("INSERT INTO poll_votes(room_id,message_id,user_id,option_id) VALUES($1,$2,$3,$4)
-                             ON CONFLICT(room_id,message_id,user_id) DO UPDATE SET option_id = EXCLUDED.option_id
-                             WHERE poll_votes.option_id <> EXCLUDED.option_id").bind(rid).bind(id).bind(actor).bind(option)
-                    .execute(&mut *db).await?
+                let sql = match body {
+                    PollChoiceSet { active: false, .. } =>
+                        "DELETE FROM poll_votes WHERE room_id=$1 AND message_id=$2 AND user_id=$3 AND option_id=$4",
+                    PollChoiceSet { active: true, .. } =>
+                        "INSERT INTO poll_votes(room_id,message_id,user_id,option_id,multiple)
+                         VALUES($1,$2,$3,$4,true) ON CONFLICT DO NOTHING",
+                    _ => "INSERT INTO poll_votes(room_id,message_id,user_id,option_id) VALUES($1,$2,$3,$4)
+                          ON CONFLICT(room_id,message_id,user_id) WHERE NOT multiple
+                          DO UPDATE SET option_id = EXCLUDED.option_id WHERE poll_votes.option_id <> EXCLUDED.option_id",
+                };
+                sqlx::query(sql).bind(rid).bind(id).bind(actor).bind(option).execute(&mut *db).await?
             } else {
                 sqlx::query(
                     "DELETE FROM poll_votes WHERE room_id=$1 AND message_id=$2 AND user_id=$3",
@@ -465,7 +482,7 @@ pub async fn apply(
             if changed.rows_affected() == 0 {
                 return Ok((seq, None));
             }
-            if anonymous {
+            if anonymous || multiple {
                 RoomEventBody::MessageUpdated { message: view(db, rid, id).await? }
             } else {
                 RoomEventBody::PollVoteChanged { message_id: id, user_id: actor, option_id: *option_id }

@@ -641,7 +641,7 @@ fn project(
         } => {
             if let Some(mut message) = get_message(tx, room, *message_id)? {
                 let poll = message.poll.as_mut().ok_or(StoreError::Invalid)?;
-                if poll.closed_event_seq.is_some() || poll.anonymous {
+                if poll.closed_event_seq.is_some() || poll.anonymous || poll.multiple {
                     return Err(StoreError::Invalid);
                 }
                 poll.votes.retain(|vote| vote.user_id != *user_id);

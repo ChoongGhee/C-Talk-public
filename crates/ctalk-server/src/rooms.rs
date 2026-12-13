@@ -136,6 +136,7 @@ impl Summary {
             head_event_seq: Seq(self.last_event_seq),
             head_message_seq: Seq(self.last_message_seq),
             archived: self.archived,
+            multiple_polls: true,
             everyone_mentions: !self.direct,
             read_state: ReadState {
                 room_id: self.room_id,

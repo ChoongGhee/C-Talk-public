@@ -47,6 +47,25 @@ pub async fn own_poll_vote(
     Ok(Json(option))
 }
 
+pub async fn own_poll_votes(
+    State(state): State<auth::State>,
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<Uuid>>, ApiError> {
+    let Path((room, message)) = path.map_err(|_| ApiError(Code::InvalidRequest))?;
+    let (mut db, actor) = rooms::authenticated_snapshot(&state, &headers).await?;
+    rooms::membership(&mut db, room, actor.user_id)
+        .await?
+        .ok_or(ApiError(Code::RoomNotFound))?;
+    let option = sqlx::query_scalar::<_, Vec<Uuid>>(
+        "SELECT ARRAY(SELECT option_id FROM poll_votes WHERE room_id=$1 AND message_id=$2 AND user_id=$3 ORDER BY option_id) FROM polls p
+         JOIN messages m USING(room_id,message_id)
+         WHERE p.room_id=$1 AND p.message_id=$2 AND m.deleted_at IS NULL",
+    ).bind(room).bind(message).bind(actor.user_id).fetch_optional(&mut *db).await?
+        .ok_or(ApiError(Code::MessageNotFound))?;
+    Ok(Json(option))
+}
+
 pub fn range(messages: &[MessageView]) -> Option<CacheRange> {
     messages
         .first()

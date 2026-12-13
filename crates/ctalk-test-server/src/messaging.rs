@@ -412,7 +412,7 @@ fn apply(
             put_message(room, &message, receipt);
             (RoomEventBody::MessageCreated { message }, false)
         }
-        CommandBody::PollCreate {
+        CommandBody::PollCreateMultiple { message_id, title, options, .. } | CommandBody::PollCreate {
             message_id,
             title,
             options,
@@ -444,7 +444,10 @@ fn apply(
                 options: options.clone(),
                 votes: vec![],
                 closed_event_seq: None,
-                anonymous: matches!(&command.body, CommandBody::PollCreateAnonymous { .. }),
+                multiple: matches!(&command.body, CommandBody::PollCreateMultiple { .. }),
+                participant_count: matches!(&command.body, CommandBody::PollCreateMultiple { .. }).then_some(0),
+                anonymous: matches!(&command.body, CommandBody::PollCreateAnonymous { .. }
+                    | CommandBody::PollCreateMultiple { anonymous: true, .. }),
                 counts: Default::default(),
             });
             put_message(room, &message, receipt);
@@ -622,12 +625,32 @@ fn change_message(
                 target_author_id: message.imported_byline.is_none().then_some(message.sender_id),
             }
         }
+        CommandBody::PollChoiceSet { option_id, active, .. } => {
+            let poll = message.poll.as_mut().ok_or(ErrorCode::InvalidRequest)?;
+            if poll.closed_event_seq.is_some() {
+                return Err(ErrorCode::PollClosed);
+            }
+            if !poll.multiple || (*active && option_id.is_none())
+                || option_id.is_some_and(|id| !poll.options.iter().any(|o| o.option_id == id)) {
+                return Err(ErrorCode::InvalidRequest);
+            }
+            let previous = poll.votes.len();
+            poll.votes.retain(|v| v.user_id != actor || option_id.is_some_and(|id| id != v.option_id));
+            if let Some(option_id) = option_id.filter(|_| *active) {
+                poll.votes.push(VoteView { user_id: actor, option_id });
+            }
+            if previous == poll.votes.len() {
+                return Ok(None);
+            }
+            poll.participant_count = Some(poll.votes.iter().map(|v| v.user_id).collect::<HashSet<_>>().len() as u32);
+            RoomEventBody::MessageUpdated { message: super::fixture_sync::public_message(message) }
+        }
         CommandBody::PollVote { option_id, .. } => {
             let poll = message.poll.as_mut().ok_or(ErrorCode::InvalidRequest)?;
             if poll.closed_event_seq.is_some() {
                 return Err(ErrorCode::PollClosed);
             }
-            if option_id
+            if poll.multiple || option_id
                 .is_some_and(|option| !poll.options.iter().any(|entry| entry.option_id == option))
             {
                 return Err(ErrorCode::InvalidRequest);

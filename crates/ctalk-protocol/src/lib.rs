@@ -160,6 +160,8 @@ pub struct RoomSummary {
     pub archived: bool,
     #[serde(default)]
     pub everyone_mentions: bool,
+    #[serde(default)]
+    pub multiple_polls: bool,
     pub read_state: ReadState,
     pub unread_count: u64,
     #[serde(default)]

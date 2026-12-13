@@ -8,6 +8,7 @@ import {
 } from './bridge'
 import { nativeChat, trackedCommand, type TrackedCommand } from './nativeChat'
 import { useChat } from './store'
+import { pollTotals } from './pollResults'
 import { Modal } from '../ui'
 
 export function PollComposer({
@@ -24,6 +25,8 @@ export function PollComposer({
   const native = useChat((state) => state.native)
   const createRelayPoll = useChat((state) => state.createRelayPoll)
   const [title, setTitle] = useState('')
+  const supportsMultiple = useChat((state) => state.rooms.find((room) => room.id === roomId)?.multiplePolls)
+  const [multiple, setMultiple] = useState(false)
   const [anonymous, setAnonymous] = useState(false)
   const [options, setOptions] = useState([
     { id: 0, label: '' },
@@ -55,8 +58,10 @@ export function PollComposer({
     setError('')
     try {
       if (native) {
-        const previous = attempt ?? await nativeChat.pendingPoll(roomId, question, labels, anonymous)
-        const command = previous ?? trackedCommand(roomId, anonymous ? 'poll.create.anonymous' : 'poll.create', {
+        const previous = attempt ?? await nativeChat.pendingPoll(roomId, question, labels, anonymous, multiple)
+        const command = previous ?? trackedCommand(roomId, multiple ? 'poll.create.multiple'
+          : anonymous ? 'poll.create.anonymous' : 'poll.create', {
+          ...(multiple ? { anonymous } : {}),
           messageId: crypto.randomUUID(),
           title: question,
           options: labels.map((label) => ({ optionId: crypto.randomUUID(), label })),
@@ -96,7 +101,11 @@ export function PollComposer({
     >
       <header className="poll-composer-head">
         <h2 id="poll-composer-title"><BarChart3 size={16} /> 투표 만들기</h2>
-        <small className="muted">단일 선택</small>
+        {native && supportsMultiple ? <select aria-label="선택 방식" value={multiple ? 'multiple' : 'single'}
+          disabled={locked} onChange={(event) => setMultiple(event.target.value === 'multiple')}>
+          <option value="single">단일 선택</option>
+          <option value="multiple">복수 선택</option>
+        </select> : <small className="muted">단일 선택</small>}
       </header>
       <label>
         제목
@@ -197,7 +206,7 @@ export function PollCard({ message }: { message: Message }) {
   const [details, setDetails] = useState(false)
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
-  const updating = useRef(false)
+  const [updating, setUpdating] = useState(false)
   useEffect(() => {
     let current = true
     void messenger
@@ -211,26 +220,29 @@ export function PollCard({ message }: { message: Message }) {
     return () => {
       current = false
     }
-  }, [message.roomId, message.id, message.delivery, change, refresh, connected])
+  }, [message.roomId, message.id, message.delivery, message.view, change, refresh, connected])
 
   async function submit(option?: string | null) {
-    if (updating.current) return
-    updating.current = true
+    if (updating) return
+    setUpdating(true)
     setError('')
     try {
       if (option === undefined)
         await messenger.closePoll(message.roomId, message.id)
+      else if (poll?.multiple)
+        await nativeChat.setChoice(message.roomId, message.id, option, option !== null && !poll.selections?.includes(option))
       else await messenger.vote(message.roomId, message.id, option)
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
-      updating.current = false
+      setUpdating(false)
       setRefresh((value) => value + 1)
     }
   }
 
-  const total =
-    poll?.options.reduce((count, option) => count + option.count, 0) ?? 0
+  const { participants: total, selections } = poll ? pollTotals(poll) : { participants: 0, selections: 0 }
+  const selected = (id: string) => poll?.multiple ? Boolean(poll.selections?.includes(id)) : poll?.mine === id
+  const summary = total + '명 참여' + (poll?.multiple ? ' · 총 ' + selections + '회 선택' : '')
   return (
     <section className="poll-card" aria-label="투표">
       <div className="poll-tag">
@@ -238,7 +250,7 @@ export function PollCard({ message }: { message: Message }) {
           <BarChart3 size={13} />
           {poll?.closed ? '종료된 투표' : '투표'}
         </span>
-        <small>{poll ? (poll.anonymous ? '익명' : '기명') + ' · ' : ''}단일 선택</small>
+        <small>{poll ? (poll.anonymous ? '익명' : '기명') + ' · ' : ''}{poll?.multiple ? '복수 선택' : '단일 선택'}</small>
       </div>
       <strong>{message.text}</strong>
       {poll && (
@@ -247,9 +259,9 @@ export function PollCard({ message }: { message: Message }) {
             {poll.options.map((option) => (
               <button
                 key={option.id}
-                aria-pressed={poll.mine === option.id}
-                className={poll.mine === option.id ? 'voted' : ''}
-                disabled={!poll.canVote || !connected}
+                aria-pressed={selected(option.id)}
+                className={selected(option.id) ? 'voted' : ''}
+                disabled={updating || !poll.canVote || !connected}
                 onClick={() => void submit(option.id)}
               >
                 <span
@@ -259,7 +271,7 @@ export function PollCard({ message }: { message: Message }) {
                   }}
                 />
                 <span className="option-label">
-                  {poll.mine === option.id ? <Check size={13} /> : <i />}
+                  {selected(option.id) ? <Check size={13} /> : <i />}
                   <span>{option.label}</span>
                 </span>
                 <b>{option.count}표</b>
@@ -267,23 +279,23 @@ export function PollCard({ message }: { message: Message }) {
             ))}
           </div>
           <footer>
-            <span>{total}명 참여</span>
+            <span>{summary}</span>
             <div className="poll-actions">
               <button type="button" onClick={() => setDetails(true)}>결과 자세히 보기</button>
-              {poll.canVote && poll.mine && (
-                <button disabled={!connected} onClick={() => void submit(null)}>
+              {poll.canVote && Boolean(poll.mine || poll.selections?.length) && (
+                <button disabled={updating || !connected} onClick={() => void submit(null)}>
                   투표 취소
                 </button>
               )}
               {poll.canClose && (
-                <button disabled={!connected} onClick={() => void submit()}>
+                <button disabled={updating || !connected} onClick={() => void submit()}>
                   투표 종료
                 </button>
               )}
             </div>
           </footer>
           {details && <Modal title="투표 결과" close={() => setDetails(false)}>
-            <p><b>{poll.title}</b> · {total}명 참여</p>
+            <p><b>{poll.title}</b> · {summary}</p>
             <ul className="poll-result-list">
               {poll.options.map((option) => <li key={option.id}>
                 <strong>{option.label} · {option.count}표</strong>

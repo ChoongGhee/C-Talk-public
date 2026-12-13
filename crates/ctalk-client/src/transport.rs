@@ -129,6 +129,11 @@ impl ServerApiClient {
         json(self.http.get(self.url(&path)).bearer_auth(token)).await
     }
 
+    pub(crate) async fn own_poll_votes(&self, token: &str, room: Uuid, message: Uuid) -> Result<Vec<Uuid>, ClientError> {
+        let path = format!("/api/v1/rooms/{room}/messages/{message}/poll/votes");
+        json(self.http.get(self.url(&path)).bearer_auth(token)).await
+    }
+
     pub(crate) async fn custom_content(
         &self, token: &str, kind: ctalk_protocol::CustomContentKind,
     ) -> Result<Vec<ctalk_protocol::CustomEmoji>, ClientError> {

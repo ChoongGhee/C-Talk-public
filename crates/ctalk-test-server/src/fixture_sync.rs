@@ -162,6 +162,7 @@ impl FixtureRoom {
             import_count: 0,
             room_id: self.id,
             kind: self.kind,
+            multiple_polls: true,
             everyone_mentions: self.kind == RoomKind::Group,
             announcement: (self.kind == RoomKind::Group).then(|| RoomAnnouncement {
                 text: self.announcement.clone(),
@@ -244,6 +245,20 @@ pub(super) async fn own_poll_vote(
     let poll = room.messages.iter().find(|item| item.message_id == message)
         .and_then(|item| item.poll.as_ref()).ok_or(ApiError(ErrorCode::MessageNotFound))?;
     Ok(Json(poll.votes.iter().find(|vote| vote.user_id == actor).map(|vote| vote.option_id)))
+}
+
+pub(super) async fn own_poll_votes(
+    State(state): State<AppState>,
+    Path((room, message)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<Uuid>>, ApiError> {
+    let actor = user(&state, bearer(&headers)?)?;
+    let data = state.fixture.data.lock().unwrap();
+    let room = data.rooms.iter().find(|entry| entry.id == room && entry.member(actor).is_some())
+        .ok_or(ApiError(ErrorCode::RoomNotFound))?;
+    let poll = room.messages.iter().find(|item| item.message_id == message)
+        .and_then(|item| item.poll.as_ref()).ok_or(ApiError(ErrorCode::MessageNotFound))?;
+    Ok(Json(poll.votes.iter().filter(|vote| vote.user_id == actor).map(|vote| vote.option_id).collect()))
 }
 
 pub(super) async fn inventory(

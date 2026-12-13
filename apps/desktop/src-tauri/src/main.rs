@@ -585,6 +585,11 @@ async fn native_own_poll_vote(state: State<'_, Desktop>, room_id: Uuid, id: Uuid
 }
 
 #[tauri::command]
+async fn native_own_poll_votes(state: State<'_, Desktop>, room_id: Uuid, id: Uuid) -> CommandResult<Vec<Uuid>> {
+    Ok(state.manager()?.own_poll_votes(room_id, id).await?)
+}
+
+#[tauri::command]
 async fn native_message(
     state: State<'_, Desktop>,
     room_id: Uuid,
@@ -1426,6 +1431,7 @@ fn main() {
             native_members,
             native_message,
             native_own_poll_vote,
+            native_own_poll_votes,
             native_directory,
             native_cached_directory,
             native_set_avatar,

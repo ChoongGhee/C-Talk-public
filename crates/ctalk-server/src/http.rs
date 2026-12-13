@@ -159,6 +159,7 @@ pub fn router(state: auth::State) -> Router {
         )
         .route("/api/v1/rooms/{room_id}/messages/search", get(search::find))
         .route("/api/v1/rooms/{room_id}/messages/{message_id}/poll/vote", get(history::own_poll_vote))
+        .route("/api/v1/rooms/{room_id}/messages/{message_id}/poll/votes", get(history::own_poll_votes))
         .route(
             "/api/v1/rooms/{room_id}/attachments/{attachment_id}",
             put(attachments::upload).get(attachments::download).delete(attachments::discard),

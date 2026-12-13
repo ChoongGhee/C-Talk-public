@@ -112,3 +112,20 @@ flowchart LR
 - 드롭 이벤트는 대화 영역에서 한 번 처리한다. 대화방 목록과 참여자 패널은 첨부 대상에서 제외한다.
 - 검증 안내는 6초 후 또는 닫기 선택 시 사라진다. 전송 실패와 재시도 상태는 첨부 대기 목록에서 관리한다.
 - 파일 선택과 비동기 GIF 읽기 결과는 완료할 때 시작 계정과 대화 세대를 확인한다.
+
+## 복수 선택 투표
+
+```mermaid
+flowchart LR
+  UI[선택 / 해제] --> Command[poll.choice.set]
+  Command --> DB[(PostgreSQL)]
+  DB --> View[MessageUpdated]
+  View --> Cache[(SQLite 메시지)]
+  Cache --> UI
+  DB --> Own[본인 선택 조회]
+  Own --> UI
+```
+
+- 서버에 0023 마이그레이션을 적용하고 클라이언트를 갱신한다. 기존 투표는 단일 선택이다. 방 정보의 `multiplePolls`가 참이면 복수 선택 생성을 제공한다.
+- `poll.create.multiple`의 `anonymous`로 공개 범위를 선택한다. `poll.choice.set`은 항목 ID와 목표 상태를 받으며 ID가 null이고 active가 false이면 모두 취소한다. 단일 선택은 기존 명령을 사용한다.
+- 참여자 수는 사용자 ID별로 한 번씩 집계한다. 항목 비율의 분모는 참여자 수다. 익명 투표 결과 이벤트에서는 투표자와 명령 ID를 제외하고 본인 선택은 인증된 본인의 `poll/votes` 조회로 복구한다.

@@ -292,13 +292,13 @@ export const useChat = create<Store>((set, get) => ({
         && old.announcement?.announcementId === room.announcement?.announcementId
         && old.announcement?.managed === room.announcement?.managed
         && old.cover?.jpeg === room.cover?.jpeg
-        && old.everyoneMentions === room.everyoneMentions
+        && old.everyoneMentions === room.everyoneMentions && old.multiplePolls === room.multiplePolls
         && old.importCount === room.importCount && old.headEventSeq === room.headEventSeq
         && old.headMessageSeq === room.headMessageSeq && old.lastReadMessageSeq === lastReadMessageSeq) return old
       return {
         id: room.roomId, name: room.name, description: selfChat ? '개인 메모' : room.kind === 'direct' ? '개인 대화' : '그룹 대화',
         memberCount: 0, kind: room.kind, selfChat, archived: room.archived, announcement: room.announcement, cover: room.cover,
-        everyoneMentions: room.everyoneMentions,
+        everyoneMentions: room.everyoneMentions, multiplePolls: room.multiplePolls,
         importCount: room.importCount, headEventSeq: room.headEventSeq, headMessageSeq: room.headMessageSeq, lastReadMessageSeq, memberReads: sameReads ? old?.memberReads : readers,
       }
     })

@@ -433,6 +433,11 @@ impl SessionManager {
         self.api.own_poll_vote(&session.session_token, room, message).await
     }
 
+    pub async fn own_poll_votes(&self, room: Uuid, message: Uuid) -> Result<Vec<Uuid>, ClientError> {
+        let session = self.ready_session(false).await?;
+        self.api.own_poll_votes(&session.session_token, room, message).await
+    }
+
     pub async fn custom_content(
         &self, kind: ctalk_protocol::CustomContentKind,
     ) -> Result<Vec<ctalk_protocol::CustomEmoji>, ClientError> {
@@ -796,6 +801,8 @@ impl SessionManager {
                 | CommandBody::ReactionSet { .. }
                 | CommandBody::PollCreate { .. }
                 | CommandBody::PollCreateAnonymous { .. }
+                | CommandBody::PollCreateMultiple { .. }
+                | CommandBody::PollChoiceSet { .. }
                 | CommandBody::PollVote { .. }
                 | CommandBody::PollClose { .. }
         ) {

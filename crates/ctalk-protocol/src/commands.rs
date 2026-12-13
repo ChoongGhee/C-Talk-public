@@ -103,6 +103,19 @@ pub enum CommandBody {
         title: String,
         options: Vec<PollOptionView>,
     },
+    #[serde(rename = "poll.create.multiple")]
+    PollCreateMultiple {
+        message_id: Uuid,
+        title: String,
+        options: Vec<PollOptionView>,
+        anonymous: bool,
+    },
+    #[serde(rename = "poll.choice.set")]
+    PollChoiceSet {
+        message_id: Uuid,
+        option_id: Option<Uuid>,
+        active: bool,
+    },
     #[serde(rename = "poll.vote")]
     PollVote {
         message_id: Uuid,
@@ -133,6 +146,8 @@ impl CommandBody {
             | Self::ReactionSet { message_id, .. }
             | Self::PollCreate { message_id, .. }
             | Self::PollCreateAnonymous { message_id, .. }
+            | Self::PollCreateMultiple { message_id, .. }
+            | Self::PollChoiceSet { message_id, .. }
             | Self::PollVote { message_id, .. }
             | Self::PollClose { message_id } => Some(*message_id),
             _ => None,

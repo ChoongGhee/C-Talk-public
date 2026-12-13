@@ -160,6 +160,7 @@ fn summary(room_id: Uuid, membership_id: Uuid, head: i64) -> RoomSummary {
         import_count: 0,
         announcement: None,
         cover: None,
+        multiple_polls: true,
         everyone_mentions: true,
         room_id,
         membership_id,

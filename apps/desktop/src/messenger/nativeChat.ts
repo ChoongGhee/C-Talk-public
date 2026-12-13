@@ -13,7 +13,7 @@ export type RoomPreview = {
 }
 
 type Poll = { title: string; options: { optionId: string; label: string }[]; votes: { userId: string; optionId: string }[]
-  anonymous?: boolean; counts?: Record<string, number>; closedEventSeq: string | null }
+  anonymous?: boolean; multiple?: boolean; participantCount?: number; counts?: Record<string, number>; closedEventSeq: string | null }
 type ServerMessage = {
   messageId: string; messageSeq: string; roomId: string; senderId: string
   kind: 'text' | 'poll' | 'deleted'; text: string | null; createdAt: string; editedAt: string | null
@@ -34,7 +34,7 @@ export type ThreadPage = {
   }[]
 }
 type WireBody = { kind: string; data: Record<string, unknown> }
-type InteractionKind = 'reaction.set' | 'poll.vote' | 'poll.close'
+type InteractionKind = 'poll.choice.set' | 'reaction.set' | 'poll.vote' | 'poll.close'
 export type TrackedCommand = WireBody & { commandId: string; roomId: string | null }
 type Receipt = { roomId: string | null; outcome: 'committed' | 'rejected'; error: { code: string } | null }
 export const trackedCommand = (roomId: string | null, kind: string, data: Record<string, unknown>): TrackedCommand =>
@@ -113,9 +113,9 @@ function page(view: ServerPage) {
 const sendCommand = (roomId: string | null, kind: string, data: Record<string, unknown>) =>
   loggedInvoke<Pending>('native_command', { roomId, body: { kind, data } })
 
-const isPollChange = (kind: string) => kind === 'poll.vote' || kind === 'poll.close'
+const isPollChange = (kind: string) => kind === 'poll.choice.set' || kind === 'poll.vote' || kind === 'poll.close'
 
-async function submitInteraction(roomId: string, id: string, kind: InteractionKind, choice: string | null = null) {
+async function submitInteraction(roomId: string, id: string, kind: InteractionKind, choice: string | null = null, active = false) {
   const userId = session?.user?.userId
   if (!userId) throw new Error('서버에 연결된 계정이 없습니다.')
   const reaction = kind === 'reaction.set'
@@ -127,7 +127,7 @@ async function submitInteraction(roomId: string, id: string, kind: InteractionKi
       entry.userId === userId && entry.delivery !== 'failed' && entry.command.data.messageId === id
       && (reaction ? entry.command.kind === kind && entry.command.data.reactionId === choice : isPollChange(entry.command.kind)))
     if (pending?.delivery === 'sent') return
-    if (pending && (pending.command.kind !== kind || (kind === 'poll.vote' && pending.command.data.optionId !== choice))) {
+    if (pending && (pending.command.kind !== kind || (kind !== 'poll.close' && !reaction && pending.command.data.optionId !== choice))) {
       throw new Error('이전 투표 요청과 같은 동작을 다시 선택해 결과를 확인해 주세요.')
     }
     let command = pending?.command
@@ -138,7 +138,8 @@ async function submitInteraction(roomId: string, id: string, kind: InteractionKi
         const active = found.reactions.some((entry) => entry.reactionId === choice && entry.userIds.includes(userId))
         command = trackedCommand(roomId, kind, { messageId: id, reactionId: choice, active: !active })
       } else {
-        command = trackedCommand(roomId, kind, kind === 'poll.vote' ? { messageId: id, optionId: choice } : { messageId: id })
+        command = trackedCommand(roomId, kind, kind === 'poll.choice.set' ? { messageId: id, optionId: choice, active }
+          : kind === 'poll.vote' ? { messageId: id, optionId: choice } : { messageId: id })
       }
     }
     if (session?.user?.userId !== userId) throw new Error('로그인 계정이 변경되었습니다.')
@@ -160,10 +161,11 @@ export const nativeChat = {
     invoke<ThreadPage | null>('native_thread_page', { roomId, target, before, cached }),
   track: (command: TrackedCommand, retry: boolean) =>
     loggedInvoke<Receipt | null>('native_tracked_command', { command, retry }),
-  pendingPoll: async (roomId: string, title: string, labels: string[], anonymous: boolean) => {
+  pendingPoll: async (roomId: string, title: string, labels: string[], anonymous: boolean, multiple: boolean) => {
     const entries = await invoke<Pending[]>('native_pending', { roomId })
     return entries.find(({ command, delivery }) => {
-      if (delivery === 'failed' || command.kind !== (anonymous ? 'poll.create.anonymous' : 'poll.create')
+      if (delivery === 'failed' || command.kind !== (multiple ? 'poll.create.multiple' : anonymous ? 'poll.create.anonymous' : 'poll.create')
+        || (multiple && command.data.anonymous !== anonymous)
         || command.data.title !== title) return false
       const options = command.data.options as Poll['options']
       return options.length === labels.length && options.every(({ label }, index) => label === labels[index])
@@ -222,17 +224,23 @@ export const nativeChat = {
   },
   toggle: (roomId: string, id: string, reactionId: string) => submitInteraction(roomId, id, 'reaction.set', reactionId),
   vote: (roomId: string, id: string, optionId: string | null) => submitInteraction(roomId, id, 'poll.vote', optionId),
+  setChoice: (roomId: string, id: string, option: string | null, active: boolean) =>
+    submitInteraction(roomId, id, 'poll.choice.set', option, active),
   closePoll: (roomId: string, id: string) => submitInteraction(roomId, id, 'poll.close'),
   poll: async (roomId: string, id: string): Promise<PollSnapshot> => {
     const found = await invoke<ServerMessage | null>('native_message', { roomId, id })
     const poll = found?.poll
-    if (!poll) throw { message: '투표 정보를 불러올 수 없습니다.' }
+    if (!poll || (poll.multiple && poll.participantCount == null)) throw { message: '투표 정보를 불러올 수 없습니다.' }
     const own = session?.user?.userId
     const ready = session?.phase === 'ready'
-    const mine = poll.anonymous
+    const selections = !poll.multiple ? undefined : poll.anonymous
+      ? (ready ? await invoke<string[]>('native_own_poll_votes', { roomId, id }) : [])
+      : poll.votes.filter((vote) => vote.userId === own).map((vote) => vote.optionId)
+    const mine = poll.multiple ? null : poll.anonymous
       ? (ready ? await invoke<string | null>('native_own_poll_vote', { roomId, id }).catch(() => null) : null)
       : poll.votes.find((vote) => vote.userId === own)?.optionId ?? null
     return {
+      multiple: poll.multiple, participantCount: poll.participantCount, selections,
       title: poll.title, closed: poll.closedEventSeq !== null, anonymous: poll.anonymous,
       options: poll.options.map(({ optionId, label }) => {
         const voters = poll.anonymous ? undefined : poll.votes.filter((vote) => vote.optionId === optionId)
@@ -253,5 +261,5 @@ export const nativeChat = {
   directory: () => invoke<{ userId: string; displayName: string }[]>('native_directory'),
   failures: (roomId: string) => (pendingByRoom.get(roomId) ?? []).filter((entry) =>
     entry.delivery === 'failed' && !entry.command.kind.startsWith('thread.') && entry.command.kind !== 'message.create' && entry.command.kind !== 'poll.create'
-    && entry.command.kind !== 'poll.create.anonymous' && entry.command.kind !== 'reaction.set' && !isPollChange(entry.command.kind)),
+    && entry.command.kind !== 'poll.create.multiple' && entry.command.kind !== 'poll.create.anonymous' && entry.command.kind !== 'reaction.set' && !isPollChange(entry.command.kind)),
 }
