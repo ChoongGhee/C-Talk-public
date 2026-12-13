@@ -3,6 +3,7 @@ import { Copy, Info, Megaphone, Pencil, Reply, Trash2 } from 'lucide-react'
 import { ContextMenu, MenuItem, type MenuAnchor } from '../ContextMenu'
 import { errorMessage, messenger, type Message } from './bridge'
 import { canRespondToMessage, replyToMessage } from './messageActions'
+import { copyPollText } from './pollResults'
 import { nativeChat } from './nativeChat'
 import { useChat } from './store'
 
@@ -46,17 +47,16 @@ export function MessageMenu({ anchor, message, close, details, startEdit, editor
     {(dismiss) => <>
       {!message.deleted && message.text && <MenuItem
         onClick={async () => {
-          try {
-            let text = message.text
-            if (message.isPoll) {
-              const poll = await messenger.poll(message.roomId, message.id)
-              const total = poll.options.reduce((count, option) => count + option.count, 0)
-              text = [
-                '[투표] ' + poll.title, '',
-                ...poll.options.map(({ label, count }) => '- ' + label + ': ' + count + '표'),
-                '', '총 투표 인원: ' + total + '명',
-              ].join('\n')
+          let text = message.text
+          if (message.isPoll) {
+            try {
+              text = copyPollText(await messenger.poll(message.roomId, message.id))
+            } catch (error) {
+              setStatus(errorMessage(error))
+              return
             }
+          }
+          try {
             await navigator.clipboard.writeText(text)
             dismiss(true)
           } catch {
