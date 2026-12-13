@@ -3,3 +3,10 @@ deploy/linux/*.sh text eol=lf
 deploy/linux/*.service text eol=lf
 scripts/*.sh text eol=lf
 crates/ctalk-server/migrations/*.sql text eol=lf
+crates/ctalk-server/migrations/0011_incremental_history_import.sql -text
+crates/ctalk-server/migrations/0012_attachments.sql -text
+crates/ctalk-server/migrations/0013_room_announcement.sql -text
+crates/ctalk-server/migrations/0014_room_cover.sql -text
+crates/ctalk-server/migrations/0015_everyone_mentions.sql -text
+crates/ctalk-server/migrations/0016_custom_emoji.sql -text
+crates/ctalk-server/migrations/0017_poll_anonymity.sql -text
