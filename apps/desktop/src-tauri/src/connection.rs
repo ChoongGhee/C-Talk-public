@@ -1,3 +1,5 @@
+pub(crate) mod setup;
+
 use ctalk_client::{
     diagnostics::{self as diag, ConfigSource, Event, Failure, Fields, Level, ProbePhase},
     ClientError, Policy, ProbeReport, ProbeStep, ServerApiClient, ServerSettings, SessionManager,

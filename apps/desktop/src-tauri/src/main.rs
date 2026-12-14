@@ -1396,6 +1396,9 @@ fn main() {
             diagnostics::diagnostic_history,
             diagnostics::diagnostic_export,
             connection::diagnostic_network,
+            connection::setup::current_server_address,
+            connection::setup::preview_server_certificate,
+            connection::setup::save_server_settings,
             diagnostics::open_diagnostics,
             #[cfg(windows)]
             updater::install_client_update,

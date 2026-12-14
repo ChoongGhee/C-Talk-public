@@ -1,3 +1,4 @@
+import { ServerSettingsButton } from './ServerSettings'
 import { pickMessengerFile } from './filePicker'
 import { useContext, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { invoke } from '@tauri-apps/api/core'
@@ -156,6 +157,9 @@ export function SettingsView({ user, native, roomId, close, importHistory, onlin
                 {native && <PasswordSettings online={online} />}
               </section>}
             </div>
+            {native && category === 'general' && <section className="settings-section" aria-label="서버 연결">
+              <ServerSettingsButton />
+            </section>}
             {native && <DesktopSettings key={roomId ?? ''} roomId={roomId}
               category={category === 'general' || category === 'notifications' || category === 'reactions' ? category : undefined} />}
             <div hidden={category !== 'reactions'}><QuickReactionsSettings /></div>

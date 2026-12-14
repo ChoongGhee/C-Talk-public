@@ -13,6 +13,10 @@ REST와 WebSocket은 저장된 서버 인증서를 검사합니다. 서버 주�
 
 Windows 10/11 x64와 WebView2 Runtime이 필요합니다. 설치 프로그램은 Runtime이 없을 때 인터넷으로 내려받습니다.
 
+### 서버 주소 및 포트 변경
+
+Windows v0.5.1부터 로그인 화면이나 **환경설정 → 일반**에서 **서버 설정**을 열 수 있습니다. IP 주소와 포트를 입력하고 **인증서 가져오기**를 누릅니다. 서버 관리자가 제공한 SHA-256 지문과 비교한 뒤 **지문 확인 및 저장**을 선택합니다. HTTPS 연결과 프로토콜을 확인하면 앱이 재시작됩니다.
+
 ### 앱 업데이트
 
 v0.2.2 이하를 사용 중이라면 최신 Windows 설치 파일을 한 번 실행합니다. 자동 업데이트 확인을 지원하는 첫 공개판은 v0.2.4입니다. 기존 서버 설정, 공개 CA와 로컬 캐시는 기존 위치에서 이어서 사용합니다.
@@ -36,7 +40,7 @@ v0.3.6부터 C:Talk은 실행 직후와 트레이에 있는 동안에도 GitHub 
 
 ## Linux 서버
 
-[최신 릴리스](https://github.com/ChoongGhee/C-Talk-public/releases/latest)의 `ctalk-server-<버전>-linux-x86_64.tar.gz`를 풀고 [Linux 배포 문서](../deploy/linux/README.md)에 따라 설치합니다. 서버 바이너리는 musl로 정적 링크되며 PostgreSQL 15 이상을 사용합니다.
+[v0.5.0 서버 릴리스](https://github.com/ChoongGhee/C-Talk-public/releases/tag/v0.5.0)의 `ctalk-server-0.5.0-linux-x86_64.tar.gz`를 풀고 [Linux 배포 문서](../deploy/linux/README.md)에 따라 설치합니다. 서버 바이너리는 musl로 정적 링크되며 PostgreSQL 15 이상을 사용합니다.
 
 ## Windows 한 대에서 테스트
 

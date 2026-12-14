@@ -1,3 +1,4 @@
+import { ServerSettingsButton } from './ServerSettings'
 import { useEffect, useState, type FormEvent } from 'react'
 import { trace } from '../diagnostics'
 import { DiagnosticsButton } from '../ui'
@@ -98,9 +99,9 @@ export function ConnectionPanel({ network }: { network: NetworkUpdate }) {
         {error && <p role="alert">{error}</p>}
         {snapshot?.phase === 'ended' && <p className="muted">다시 로그인해 주세요.</p>}
         {snapshot?.certificateChanged
-          ? <p role="alert">서버 인증서가 바뀌었습니다. 설치 프로그램에서 새 지문을 다시 확인하세요.</p>
+          ? <p role="alert">서버 인증서가 바뀌었습니다. 서버 설정에서 새 지문을 다시 확인하세요.</p>
           : snapshot?.phase === 'blocked' && <p className="muted">다른 연결 또는 서버 버전을 확인해 주세요.</p>}
-        {!snapshot && <p className="muted">설치 프로그램에서 서버 연결 설정을 완료한 뒤 다시 실행하세요.</p>}
+        {!snapshot && <p className="muted">서버 설정에서 IP 주소와 포트를 입력하세요.</p>}
         {snapshot && (
           <form onSubmit={(event) => void submit(event)}>
             <label>계정
@@ -143,6 +144,7 @@ export function ConnectionPanel({ network }: { network: NetworkUpdate }) {
         <div className="connection-tools">
           {snapshot && <button className="secondary" type="button" aria-busy={operation === 'check'} disabled={busy}
             onClick={() => void checkServer()}>{operation === 'check' ? '연결 확인 중…' : '서버 연결 확인'}</button>}
+          <ServerSettingsButton disabled={busy} />
           <DiagnosticsButton />
         </div>
       </section>
