@@ -1,0 +1,15 @@
+/*
+!/.gitignore
+!/README.md
+!/CHANGELOG.md
+!/NOTICES.md
+!/docs/
+/docs/*
+!/docs/RUN.md
+!/docs/DIAGNOSTICS.md
+!/deploy/
+/deploy/*
+!/deploy/linux/
+/deploy/linux/*
+!/deploy/linux/README.md
+!/deploy/linux/attachments.md
