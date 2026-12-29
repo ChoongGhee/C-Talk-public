@@ -14,7 +14,7 @@
 
 ## 주요 기능
 
-아래 기능은 Windows 앱과 [Linux 서버](https://github.com/ChoongGhee/C-Talk-public/releases/tag/v0.10.0) **v0.10.0** 기준입니다. 서버가 이전 버전이면 일부 기능이 보이지 않습니다.
+앱은 **v0.10.1**, [Linux 서버는 v0.10.0](https://github.com/ChoongGhee/C-Talk-public/releases/tag/v0.10.0) 기준입니다. 서버가 이전 버전이면 일부 기능이 보이지 않습니다.
 
 | 기능 | 이렇게 쓸 수 있습니다 |
 | --- | --- |
